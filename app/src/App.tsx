@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import ChordBox from './components/ChordBox.tsx';
 import Creator from './components/Creator.tsx';
@@ -12,10 +12,12 @@ import { PRESETS, type Lesson } from './music/presets.ts';
 import { buildTimeline, fretTracks, nextSegment, segmentAt, stepIndexAt, tuningLabel, type Timeline } from './music/timeline.ts';
 import { usePlayer } from './player.ts';
 
-const SPEEDS = [0.5, 0.65, 0.75, 0.9, 1, 1.25];
+/** Playback rate limits, 1 = the speed written in the score. */
+const SPEED = { min: 0.25, max: 1.25, step: 0.01 };
 const VIEWS = { '0-5': [0, 5], '0-7': [0, 7], '0-12': [0, 12], '5-12': [5, 12] } as const;
 const MODES = { '3d': '3D', flat: 'Flat', reel: 'Reel' } as const;
-const PANELS = { tab: 'Tab', import: 'Import', midi: 'MIDI', create: 'Create' } as const;
+const PANELS = { library: 'Songs', tab: 'Tab', import: 'Import', midi: 'MIDI', create: 'Create' } as const;
+const TOOLS: Panel[] = ['tab', 'import', 'midi', 'create'];
 type View = 'auto' | keyof typeof VIEWS;
 type Loop = 'off' | 'all' | 'pair' | 'bars';
 type Panel = keyof typeof PANELS;
@@ -39,7 +41,7 @@ function parseTex(tex: string) {
 /** A side sheet. Closed ones stay laid out (only hidden), so alphaTab can render and load audio inside. */
 function Drawer({ id, panel, close, children }: { id: Panel; panel: Panel | null; close: () => void; children: ReactNode }) {
   return (
-    <aside id={`drawer-${id}`} className={`drawer${panel === id ? ' is-open' : ''}`} aria-label={PANELS[id]} data-testid={`drawer-${id}`}>
+    <aside id={`drawer-${id}`} role={id === 'library' ? 'dialog' : undefined} className={`drawer${panel === id ? ' is-open' : ''}`} aria-label={PANELS[id]} data-testid={`drawer-${id}`}>
       <button className="close" data-testid={`close-${id}`} onClick={close} aria-label={`Close ${PANELS[id]}`}>✕</button>
       {children}
     </aside>
@@ -61,7 +63,21 @@ export default function App() {
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 700px)').matches);
   const range = useRef<[number, number]>([0, Infinity]);
   const [online, setOnline] = useState(navigator.onLine);
+  const [imports, setImports] = useState<Loaded[]>([]);
   const close = () => setPanel(null);
+
+  // Opening the library moves focus to the current song; closing it hands focus back to its button.
+  const libraryButton = useRef<HTMLButtonElement>(null);
+  const library = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (panel !== 'library') return;
+    const list = library.current!;
+    (list.querySelector<HTMLElement>('[aria-current]') ?? list.querySelector('button'))?.focus({ preventScroll: true });
+    return () => {
+      const at = document.activeElement;
+      if (!at || at === document.body || at.closest('#drawer-library')) libraryButton.current?.focus();
+    };
+  }, [panel]);
 
   // Drawers open below the top bar, so its buttons stay usable for switching between them.
   const bar = useRef<HTMLElement>(null);
@@ -100,7 +116,9 @@ export default function App() {
     api.current!.renderScore(score, [index]);
     seek(0);
     setError('');
-    setLoaded({ score, track: index, lesson, timeline });
+    const entry = { score, track: index, lesson, timeline };
+    setLoaded(entry);
+    if (lesson.id.startsWith('file:')) setImports((list) => (list.some((x) => x.lesson.id === lesson.id) ? list.map((x) => (x.lesson.id === lesson.id ? entry : x)) : [...list, entry]));
   }, [api, seek, setError]);
 
   /** Load a lesson from alphaTex; returns false (and shows why) if it does not parse. */
@@ -279,12 +297,31 @@ export default function App() {
   const [first, last] = useMemo(() => {
     const top = timeline?.maxFret ?? 0;
     if (view !== 'auto') return VIEWS[view];
-    return [0, Math.max(top, narrow || mode === 'reel' ? 5 : 7)] as const;
+    // A long neck by default; fewer frets where they would become too small to read.
+    return [0, Math.max(top, narrow || mode === 'reel' ? 7 : 15)] as const;
   }, [view, narrow, mode, timeline]);
   const hidden = timeline?.steps.some((s) => s.notes.some((n) => n.fret > 0 && (n.fret <= first || n.fret > last)));
   const estimated = timeline?.steps.some((s) => s.notes.some((n) => n.estimated));
   const tracks = loaded ? fretTracks(loaded.score) : [];
-  const preset = PRESETS.some((p) => p.id === loaded?.lesson.id);
+  const listed = (id: string) => PRESETS.some((p) => p.id === id) || imports.some((x) => x.lesson.id === id);
+  const yours = loaded && !listed(loaded.lesson.id) ? [...imports, loaded] : imports;
+  const songItem = (lesson: Lesson, pick: () => void) => (
+    <li key={lesson.id}>
+      <button data-testid={`song-${lesson.id}`} aria-current={loaded?.lesson.id === lesson.id ? 'true' : undefined} onClick={pick}>
+        {lesson.title}
+        <small>{lesson.mode}</small>
+      </button>
+    </li>
+  );
+  const songKeys = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const items = Array.from(e.currentTarget.querySelectorAll('button'));
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 };
+    if (!(e.key in moves)) return;
+    e.preventDefault();
+    items[(moves[e.key] + items.length) % items.length].focus();
+  };
+  const percent = Math.round(speed * 100);
   const clockText = (t: number) => {
     const seconds = tempo ? Math.round((t / 960) * (60 / (tempo * speed))) : 0;
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -299,13 +336,15 @@ export default function App() {
     >
       <header className="topbar" ref={bar}>
         <p className="brand">Fretwise</p>
-        <select className="song" data-testid="song" aria-label="Song" value={loaded?.lesson.id ?? ''} onChange={(e) => {
-          const p = PRESETS.find((x) => x.id === e.target.value);
-          if (p) open(p);
-        }}>
-          {loaded && !preset && <option value={loaded.lesson.id}>{loaded.lesson.title}</option>}
-          {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-        </select>
+        <button className="library" data-testid="open-library" ref={libraryButton} aria-label="Songs" title="Songs" aria-expanded={panel === 'library'} aria-controls="drawer-library" onClick={() => setPanel(panel === 'library' ? null : 'library')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h8M3 11h8M3 16h4M15 17V5l6-1.5V15" /><circle cx="12.5" cy="17" r="2.5" /><circle cx="18.5" cy="15" r="2.5" /></svg>
+        </button>
+        {loaded && (
+          <p className="song">
+            {loaded.lesson.title}
+            <small data-testid="song-kind" title={loaded.lesson.mode}>{loaded.lesson.mode}</small>
+          </p>
+        )}
         {!online && <p className="offline" role="status" data-testid="offline">Offline</p>}
         <div className="seg" role="group" aria-label="View">
           {(Object.keys(MODES) as (keyof typeof MODES)[]).map((m) => (
@@ -313,7 +352,7 @@ export default function App() {
           ))}
         </div>
         <nav aria-label="Tools">
-          {(Object.keys(PANELS) as Panel[]).map((p) => (
+          {TOOLS.map((p) => (
             <button key={p} data-testid={`open-${p}`} aria-expanded={panel === p} aria-controls={`drawer-${p}`} onClick={() => setPanel(panel === p ? null : p)}>{PANELS[p]}</button>
           ))}
         </nav>
@@ -366,12 +405,12 @@ export default function App() {
                 {barSteps.map((s) => <li key={s.tick} aria-current={s === step ? 'step' : undefined}>{s.text || '·'}</li>)}
               </ol>
             )}
-            <p className="chips">
-              {loaded && <span data-testid="song-kind">{loaded.lesson.mode}</span>}
-              <span>● finger ■ fret</span>
-              {estimated && <span>Some finger numbers are estimates</span>}
-              {hidden && <span>Some notes are outside this fret view</span>}
-            </p>
+            {(estimated || hidden) && (
+              <p className="chips">
+                {estimated && <span>Some finger numbers are estimates</span>}
+                {hidden && <span>Some notes are outside this fret view</span>}
+              </p>
+            )}
           </section>
         </div>
       </main>
@@ -395,11 +434,13 @@ export default function App() {
           <button data-testid="next-chord-btn" onClick={() => chordBy(1)} aria-label="Next chord" title="Next chord">»</button>
         </div>
         <div className="options">
-          <label>Speed
-            <select data-testid="speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-              {SPEEDS.map((s) => <option key={s} value={s}>{s * 100}%</option>)}
-            </select>
+          {/* A range, no longer a select: browser tests set it with fill('0.5') instead of selectOption. */}
+          <label className="speed">Speed
+            <input type="range" data-testid="speed" min={SPEED.min} max={SPEED.max} step={SPEED.step} value={speed} aria-valuetext={`${percent}%`}
+              style={{ ['--done' as string]: `${((speed - SPEED.min) / (SPEED.max - SPEED.min)) * 100}%` }}
+              onChange={(e) => setSpeed(Number(e.target.value))} />
           </label>
+          <button className="percent" data-testid="speed-percent" title="Reset to full speed" aria-label={`${percent}%, reset to full speed`} onClick={() => setSpeed(1)}>{percent}%</button>
           <label>Loop
             <select data-testid="loop" value={loop} onChange={(e) => setLoop(e.target.value as Loop)}>
               <option value="off">Off</option>
@@ -413,6 +454,25 @@ export default function App() {
           <label className="toggle" title="Left-handed"><input type="checkbox" data-testid="left" checked={leftHanded} onChange={(e) => setLeftHanded(e.target.checked)} /><span aria-hidden="true">L</span><em className="sr">Left-handed</em></label>
         </div>
       </section>
+
+      <Drawer id="library" panel={panel} close={close}>
+        <h2>Songs</h2>
+        <label className="addfile">
+          Open a Guitar Pro, MusicXML or MIDI file
+          <input type="file" data-testid="library-import" accept={ACCEPT} onChange={(e) => (e.target.files?.[0] && void importFile(e.target.files[0]), (e.target.value = ''))} />
+        </label>
+        <p className="muted">Files stay on this device and are listed here until you reload.</p>
+        <div ref={library} onKeyDown={songKeys}>
+          {yours.length > 0 && (
+            <>
+              <h3>Your songs</h3>
+              <ul className="songs">{yours.map((x) => songItem(x.lesson, () => (show(x.score, x.lesson, x.track), close())))}</ul>
+            </>
+          )}
+          <h3>Exercises</h3>
+          <ul className="songs">{PRESETS.map((p) => songItem(p, () => void (open(p) && close())))}</ul>
+        </div>
+      </Drawer>
 
       <Drawer id="tab" panel={panel} close={close}>
         <h2>Tab</h2>
@@ -434,7 +494,7 @@ export default function App() {
         </div>
         <div className="tab" ref={host} />
         <p className="legend">
-          White dot: fretting finger (1 index to 4 little, T thumb) · Ring: open string · Dashed: coming next · Glowing string: play now · Orange arrow: bend (½ half step, full whole step) · Arc H / P: hammer-on / pull-off · Diamond: harmonic
+          White dot: fretting finger (1 index to 4 little, T thumb) · Orange square: fret number · Ring: open string · Dashed: coming next · Glowing string: play now · Orange arrow: bend (½ half step, full whole step) · Arc H / P: hammer-on / pull-off · Diamond: harmonic
         </p>
       </Drawer>
 

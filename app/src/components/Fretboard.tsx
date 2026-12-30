@@ -87,7 +87,7 @@ export default function Fretboard({ timeline, tick, first, last, leftHanded, nex
       {Array.from({ length: frets }, (_, k) => first + k + 1).map((fret) => (
         <g key={fret}>
           <rect x={x(fx(fret) + FRET_W / 2) - 2.5} y={TOP - 22} width={5} height={(strings - 1) * ROW_H + 44} rx={2} className="fretwire" fill={`url(#${id}f)`} />
-          {[3, 5, 7, 9].includes(fret) && <circle cx={x(fx(fret))} cy={y((strings - 1) / 2)} r={6} className="inlay" />}
+          {[3, 5, 7, 9, 15, 17, 19, 21].includes(fret) && <circle cx={x(fx(fret))} cy={y((strings - 1) / 2)} r={6} className="inlay" />}
           {fret === 12 && [1.5, strings - 2.5].map((r) => <circle key={r} cx={x(fx(fret))} cy={y(r)} r={6} className="inlay" />)}
           <text x={x(fx(fret))} y={height - 6} className="fretnum">{fret}</text>
         </g>
