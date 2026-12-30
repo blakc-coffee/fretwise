@@ -43,7 +43,15 @@ try {
     await page.getByTestId(`song-${id}`).click();
     await page.getByTestId('drawer-library').waitFor({ state: 'hidden' });
   };
-  const panel = (page, id) => page.getByTestId(`open-${id}`).click();
+  /** The view and tool buttons sit in the top bar menu, which closes after each choice. */
+  const openMenu = async (page) => {
+    const button = page.getByTestId('open-menu');
+    if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+  };
+  const panel = async (page, id) => {
+    if (id !== 'library') await openMenu(page);
+    await page.getByTestId(`open-${id}`).click();
+  };
   const shut = (page, id) => page.getByTestId(`close-${id}`).click();
   /** Canvas pixels and timeline position, to prove something moved. */
   const frameOf = (page) => page.evaluate(() => ({ pixels: document.querySelector('[data-testid="highway"]').toDataURL(), at: Number(document.querySelector('[data-testid="scrub"]').value) }));
@@ -155,6 +163,7 @@ try {
     await song(p, '0-evening-bridge');
     await p.getByTestId('scrub').fill('0');
     for (const mode of ['flat', 'reel', '3d']) {
+      await openMenu(p);
       await p.getByTestId(`view-${mode}`).click();
       await p.waitForTimeout(150);
       assert.equal(await overflow(p), 0, `${width}px ${mode} overflow`);
@@ -180,6 +189,20 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.getByTestId('drawer-tab').isVisible().then(async (v) => (await page.waitForTimeout(400), page.getByTestId('drawer-tab').isVisible())), false);
   ok('Tab drawer shows the rendered score and closes with Escape');
+
+  // The menu is reachable by keyboard and closes with Escape or a click outside.
+  const menuButton = page.getByTestId('open-menu');
+  const focused = (locator) => locator.evaluate((e) => e === document.activeElement);
+  await openMenu(page);
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(page.getByTestId('view-3d')), true, 'Tab enters the menu');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByTestId('view-3d').isVisible(), false, 'Escape closes the menu');
+  assert.equal(await focused(menuButton), true, 'Escape returns focus to the menu button');
+  await openMenu(page);
+  await page.locator('.topbar .brand').click();
+  assert.equal(await page.getByTestId('view-3d').isVisible(), false, 'a click outside closes the menu');
+  ok('top bar menu: keyboard focus, Escape and click outside');
 
   // Every drawer button stays clickable while another drawer is open.
   for (const id of ['tab', 'library', 'midi', 'create', 'tab']) {

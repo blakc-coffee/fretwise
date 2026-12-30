@@ -91,6 +91,21 @@ export default function App() {
     };
   }, [panel]);
 
+  // The menu closes on a choice, Escape, a press outside it, or focus moving elsewhere.
+  const [menu, setMenu] = useState(false);
+  const menuBox = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const closeMenu = () => {
+    setMenu(false);
+    menuButton.current?.focus();
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (e: PointerEvent) => !menuBox.current?.contains(e.target as Node) && setMenu(false);
+    window.addEventListener('pointerdown', outside);
+    return () => window.removeEventListener('pointerdown', outside);
+  }, [menu]);
+
   // Drawers open below the top bar, so its buttons stay usable for switching between them.
   const bar = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -293,7 +308,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return setPanel(null);
+      if (e.key === 'Escape') return menu ? closeMenu() : setPanel(null);
       if (!timeline || /^(INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY)$/.test((e.target as HTMLElement).tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'Space') api.current?.playPause();
       else if (e.code === 'ArrowRight') stepBy(1);
@@ -303,7 +318,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [api, timeline, stepBy]);
+  }, [api, timeline, stepBy, menu]);
 
   const next = timeline && nextSegment(timeline.segments, segment, ...(sectionLoop ? range.current : [0, Infinity]));
   const beatsLeft = segment && next ? Math.max(1, Math.ceil((segment.end - tick) / 960)) : 0;
@@ -351,6 +366,23 @@ export default function App() {
       onDrop={drop}
     >
       <header className="topbar" ref={bar}>
+        <div className="menu" ref={menuBox} onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node) && setMenu(false)}>
+          <button className="menubutton" data-testid="open-menu" ref={menuButton} aria-label="View and tools" title="View and tools" aria-expanded={menu} aria-controls="topbar-menu" onClick={() => setMenu(!menu)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <div id="topbar-menu" className="menupop" hidden={!menu}>
+            <div className="seg" role="group" aria-label="View">
+              {(Object.keys(MODES) as (keyof typeof MODES)[]).map((m) => (
+                <button key={m} data-testid={`view-${m}`} aria-pressed={mode === m} onClick={() => (setMode(m), closeMenu())}>{MODES[m]}</button>
+              ))}
+            </div>
+            <nav aria-label="Tools">
+              {TOOLS.map((p) => (
+                <button key={p} data-testid={`open-${p}`} aria-expanded={panel === p} aria-controls={`drawer-${p}`} onClick={() => (setPanel(panel === p ? null : p), closeMenu())}>{PANELS[p]}</button>
+              ))}
+            </nav>
+          </div>
+        </div>
         <p className="brand">Fretwise</p>
         <button className="library" data-testid="open-library" ref={libraryButton} aria-label="Songs" title="Songs" aria-expanded={panel === 'library'} aria-controls="drawer-library" onClick={() => setPanel(panel === 'library' ? null : 'library')}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h8M3 11h8M3 16h4M15 17V5l6-1.5V15" /><circle cx="12.5" cy="17" r="2.5" /><circle cx="18.5" cy="15" r="2.5" /></svg>
@@ -362,16 +394,6 @@ export default function App() {
           </p>
         )}
         {!online && <p className="offline" role="status" data-testid="offline">Offline</p>}
-        <div className="seg" role="group" aria-label="View">
-          {(Object.keys(MODES) as (keyof typeof MODES)[]).map((m) => (
-            <button key={m} data-testid={`view-${m}`} aria-pressed={mode === m} onClick={() => setMode(m)}>{MODES[m]}</button>
-          ))}
-        </div>
-        <nav aria-label="Tools">
-          {TOOLS.map((p) => (
-            <button key={p} data-testid={`open-${p}`} aria-expanded={panel === p} aria-controls={`drawer-${p}`} onClick={() => setPanel(panel === p ? null : p)}>{PANELS[p]}</button>
-          ))}
-        </nav>
       </header>
 
       {error && (
