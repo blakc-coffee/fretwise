@@ -1,0 +1,11 @@
+\title "Thumb and three: C Am F G"
+\tempo 70
+\chord ("C" 0 1 0 2 3 x)
+\chord ("Am" 0 1 2 2 0 x)
+\chord ("F" 1 1 2 3 3 1)
+\chord ("G" 3 0 0 0 2 3)
+.
+(3.5).8{ch "C" txt "p"} (0.3).8{txt "i"} (1.2).8{txt "m"} (0.1).8{txt "a"} (1.2).8{txt "m"} (0.3).8{txt "i"} (1.2).8{txt "m"} (0.1).8{txt "a"} |
+(0.5).8{ch "Am" txt "p"} (2.3).8{txt "i"} (1.2).8{txt "m"} (0.1).8{txt "a"} (1.2).8{txt "m"} (2.3).8{txt "i"} (1.2).8{txt "m"} (0.1).8{txt "a"} |
+(1.6).8{ch "F" txt "p"} (2.3).8{txt "i"} (1.2).8{txt "m"} (1.1).8{txt "a"} (1.2).8{txt "m"} (2.3).8{txt "i"} (1.2).8{txt "m"} (1.1).8{txt "a"} |
+(3.6).8{ch "G" txt "p"} (0.3).8{txt "i"} (0.2).8{txt "m"} (3.1).8{txt "a"} (0.2).8{txt "m"} (0.3).8{txt "i"} (0.2).8{txt "m"} (3.1).8{txt "a"}

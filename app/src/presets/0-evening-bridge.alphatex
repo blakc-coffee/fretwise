@@ -1,0 +1,18 @@
+\title "Evening Bridge (Original)"
+\tempo 68
+\instrument 27
+\chord ("G" 3 3 0 0 2 3)
+\chord ("Em7" 0 3 0 2 2 0)
+\chord ("Cadd9" 0 3 0 2 3 x)
+\chord ("Dsus4" 3 3 2 0 x x)
+\chord ("D" 2 3 2 0 x x)
+\chord ("Am7" 0 1 0 2 0 x)
+.
+3.6{lr lf 3}.8{ch "G"} 0.3{lr}.8 3.2{lr lf 4}.8 3.1{lr lf 5}.8 0.3{lr}.8 3.2{lr lf 4}.8 2.6{lf 2}.4 |
+0.6{lr}.8{ch "Em7"} 0.5{h}.16 2.5{lr lf 2}.16 2.4{lr lf 3}.8 0.3{lr}.8 3.2{lr lf 4}.8 0.1{lr}.8 3.2{lr lf 4}.8 0.3{lr}.8 |
+3.5{lr lf 3}.8{ch "Cadd9"} 2.4{lr lf 2}.8 0.3{lr}.8 3.2{lr lf 4}.8 0.1{lr}.4 0.4{h}.16 2.4{lf 2}.16 3.2{lr lf 4}.8 |
+0.4{lr}.8{ch "Dsus4"} 2.3{lr lf 2}.8 3.2{lr lf 3}.8 3.1{lr lf 4}.8 2.1{lr lf 3}.8{ch "D"} 3.2{lr lf 4}.8 2.1{h lf 3}.16 0.1.16 0.5.8 |
+3.6{lr lf 3}.8{ch "G"} 0.4{lr}.8 0.3{lr}.8 3.2{lr lf 4}.8 3.1{sl lf 5}.8 5.1{lf 5}.8 3.1{lr lf 5}.4 |
+0.6{lr}.8{ch "Em7"} 2.5{lr lf 2}.8 2.4{lr lf 3}.8 0.3{lr}.8 3.1{h lf 5}.16 0.1.16 3.2{lr lf 4}.8 0.3{lr}.4 |
+0.5{lr}.8{ch "Am7"} 2.4{lr lf 3}.8 0.3{lr}.8 1.2{lr lf 2}.8 0.1{lr}.8 0.2{h}.16 1.2{lf 2}.16 0.3{lr}.8 2.5{lf 3}.8 |
+0.4{lr}.8{ch "Dsus4"} 2.3{lr lf 2}.8 3.2{lr lf 3}.8 3.1{lr lf 4}.8 2.3{lr lf 2}.8{ch "D"} 3.2{lr lf 4}.8 2.1{lr lf 3}.4

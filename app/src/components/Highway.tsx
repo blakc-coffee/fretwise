@@ -1,0 +1,197 @@
+import { useEffect, useRef } from 'react';
+import { stepIndexAt } from '../music/lookup.ts';
+import type { Timeline } from '../music/timeline.ts';
+
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const BONE = '#f6efe0';
+const AMBER = '#ffad4d';
+const COPPER = '#d9783a';
+const INK = '#1a120d';
+
+interface Props {
+  timeline: Timeline;
+  /** Current position in ticks; called once per animation frame. */
+  clock: () => number;
+  playing: boolean;
+  leftHanded: boolean;
+}
+
+/** Notes flow along one lane per string (same order as the neck) into a glowing "play now" line. */
+export default function Highway({ timeline, clock, playing, leftHanded }: Props) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = ref.current!;
+    const g = canvas.getContext('2d')!;
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
+    let width = 0;
+    let height = 0;
+    let drawn = '';
+    let frame = 0;
+    const resize = new ResizeObserver(() => {
+      const dpr = Math.min(2, devicePixelRatio || 1);
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawn = '';
+    });
+    resize.observe(canvas);
+
+    const { steps, segments, bars, tuning } = timeline;
+    const strings = tuning.length;
+
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      if (!width) return;
+      const exact = clock();
+      // Reduced motion: jump from note to note instead of scrolling.
+      const tick = still.matches ? steps[stepIndexAt(steps, exact)].tick : exact;
+      // Before the first Play the hit line breathes gently; a paused highway is not redrawn.
+      const idle = !playing && tick === 0 && !still.matches;
+      const signature = `${tick.toFixed(1)}|${width}|${height}|${idle ? Math.floor(now / 50) : ''}`;
+      if (signature === drawn) return;
+      drawn = signature;
+
+      const top = 22;
+      const lane = (height - top - 14) / strings;
+      const hit = Math.max(46, width * 0.14);
+      const beat = Math.max(62, Math.min(190, (width - hit) / 4.2));
+      const x = (t: number) => hit + ((t - tick) / 960) * beat;
+      const X = (v: number) => (leftHanded ? width - v : v);
+      const y = (row: number) => top + (row + 0.5) * lane;
+      const radius = Math.max(9, Math.min(19, lane * 0.47));
+      const dir = leftHanded ? -1 : 1;
+      const from = tick - ((hit + 40) / beat) * 960;
+      const to = tick + ((width - hit + 40) / beat) * 960;
+
+      const line = (x1: number, y1: number, x2: number, y2: number, colour: string, w: number) => {
+        g.strokeStyle = colour;
+        g.lineWidth = w;
+        g.beginPath();
+        g.moveTo(x1, y1);
+        g.lineTo(x2, y2);
+        g.stroke();
+      };
+      const label = (text: string, cx: number, cy: number, size: number, colour: string, weight = 800) => {
+        g.fillStyle = colour;
+        g.font = `${weight} ${size}px system-ui, "Segoe UI", sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(text, cx, cy);
+      };
+
+      g.clearRect(0, 0, width, height);
+      g.lineCap = 'round';
+      for (const bar of bars) {
+        if (bar.end < from || bar.tick > to) continue;
+        for (let t = bar.tick; t < bar.end; t += 960) line(X(x(t)), top, X(x(t)), height - 6, t === bar.tick ? 'rgba(246,239,224,.3)' : 'rgba(246,239,224,.09)', t === bar.tick ? 2 : 1);
+      }
+      for (let row = 0; row < strings; row++) line(0, y(row), width, y(row), 'rgba(217,170,120,.28)', 0.8 + row * 0.35);
+      for (const s of segments) {
+        if (!s.name || s.end < from || s.tick > to) continue;
+        const cx = X(Math.max(x(s.tick), Math.min(hit, x(s.end) - 40)));
+        label(s.name, Math.max(22, Math.min(width - 22, cx + dir * 4)), 11, 13, AMBER);
+      }
+
+      // Hit line.
+      const pulse = idle ? 0.55 + 0.45 * Math.sin(now / 420) : 1;
+      g.save();
+      g.shadowColor = AMBER;
+      g.shadowBlur = 16 * pulse + 4;
+      line(X(hit), top - 4, X(hit), height - 4, `rgba(255,190,110,${0.55 + 0.4 * pulse})`, 3);
+      g.restore();
+
+      let first = stepIndexAt(steps, Math.max(0, from));
+      // A note that started off-screen may still be sustaining into view.
+      first = Math.max(0, first - 2);
+      for (let i = first; i < steps.length && steps[i].tick <= to; i++) {
+        const step = steps[i];
+        if (step.end < from) continue;
+        const sx = x(step.tick);
+        const sounding = tick >= step.tick && tick < step.end;
+        const age = tick - step.tick;
+        for (const n of step.notes) {
+          const cy = y(n.row);
+          const tail = x(step.end) - radius;
+          if (tail > sx + radius) line(X(sx), cy, X(tail), cy, sounding ? 'rgba(255,173,77,.75)' : 'rgba(217,120,58,.35)', radius * 0.5);
+
+          const target = n.slideTo !== undefined || n.legato ? steps.slice(i + 1, i + 4).find((s) => s.notes.some((m) => m.row === n.row)) : undefined;
+          if (target) {
+            const tx = x(target.tick);
+            if (n.legato) {
+              g.strokeStyle = AMBER;
+              g.lineWidth = 2.5;
+              g.beginPath();
+              g.moveTo(X(sx), cy - radius);
+              g.quadraticCurveTo(X((sx + tx) / 2), cy - radius - 16, X(tx), cy - radius);
+              g.stroke();
+              label(n.legato.kind, X((sx + tx) / 2), cy - radius - 13, 12, BONE);
+            } else line(X(sx + radius * 0.5), cy + radius * 0.6, X(tx - radius * 0.5), cy - radius * 0.6, AMBER, 4);
+          }
+
+          const passed = tick >= step.end;
+          g.globalAlpha = passed ? 0.3 : 1;
+          if (sounding) {
+            g.save();
+            g.shadowColor = AMBER;
+            g.shadowBlur = 22;
+            g.fillStyle = AMBER;
+            g.beginPath();
+            g.arc(X(sx), cy, radius + 2, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+            if (age < 320 && playing && !still.matches) {
+              g.strokeStyle = `rgba(255,200,130,${1 - age / 320})`;
+              g.lineWidth = 2;
+              g.beginPath();
+              g.arc(X(hit), cy, radius + (age / 320) * 20, 0, Math.PI * 2);
+              g.stroke();
+            }
+          }
+          g.beginPath();
+          if (n.harmonic) {
+            g.moveTo(X(sx), cy - radius);
+            g.lineTo(X(sx) + radius, cy);
+            g.lineTo(X(sx), cy + radius);
+            g.lineTo(X(sx) - radius, cy);
+            g.closePath();
+          } else g.arc(X(sx), cy, radius - (n.fret === 0 ? 2 : 0), 0, Math.PI * 2);
+          if (n.fret === 0 && !n.harmonic) {
+            g.fillStyle = INK;
+            g.fill();
+            g.strokeStyle = BONE;
+            g.lineWidth = 2.5;
+            g.stroke();
+          } else {
+            g.fillStyle = BONE;
+            g.fill();
+            label(n.finger, X(sx), cy + 1, radius * 1.3, INK, 900);
+            // Fret number in a square tag, so it cannot be mistaken for the finger.
+            const size = Math.max(12, radius * 0.85);
+            const bx = X(sx) + dir * radius * 0.95 - size / 2;
+            g.fillStyle = COPPER;
+            g.fillRect(bx, cy + radius * 0.2, size, size);
+            label(String(n.fret), bx + size / 2, cy + radius * 0.2 + size / 2 + 0.5, size * 0.78, INK);
+          }
+          if (n.bend) label(`↑ ${n.bend}`, X(sx), cy - radius - 8, 12, AMBER);
+          g.globalAlpha = 1;
+        }
+      }
+
+      for (let row = 0; row < strings; row++) {
+        g.fillStyle = INK;
+        g.fillRect(leftHanded ? width - 18 : 0, y(row) - 8, 18, 16);
+        label(NAMES[tuning[row] % 12], X(9), y(row), 11, 'rgba(246,239,224,.75)', 700);
+      }
+    };
+    frame = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+    };
+  }, [timeline, clock, playing, leftHanded]);
+
+  return <canvas ref={ref} data-testid="highway" role="img" aria-label="Upcoming notes, one lane per string, moving toward the play-now line" />;
+}

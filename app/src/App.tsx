@@ -1,0 +1,460 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import * as alphaTab from '@coderline/alphatab';
+import ChordBox from './components/ChordBox.tsx';
+import Creator from './components/Creator.tsx';
+import Solver from './components/Solver.tsx';
+import Fretboard from './components/Fretboard.tsx';
+import Highway from './components/Highway.tsx';
+import { MAX_MIDI_BYTES, parseMidi } from './lib/midi.ts';
+import { startSolve } from './lib/solverClient.ts';
+import { mainTrack, midiToTex } from './music/midiImport.ts';
+import { PRESETS, type Lesson } from './music/presets.ts';
+import { buildTimeline, fretTracks, nextSegment, segmentAt, stepIndexAt, tuningLabel, type Timeline } from './music/timeline.ts';
+import { usePlayer } from './player.ts';
+
+const SPEEDS = [0.5, 0.65, 0.75, 0.9, 1, 1.25];
+const VIEWS = { '0-5': [0, 5], '0-7': [0, 7], '0-12': [0, 12], '5-12': [5, 12] } as const;
+const MODES = { '3d': '3D', flat: 'Flat', reel: 'Reel' } as const;
+const PANELS = { tab: 'Tab', import: 'Import', midi: 'MIDI', create: 'Create' } as const;
+type View = 'auto' | keyof typeof VIEWS;
+type Loop = 'off' | 'all' | 'pair' | 'bars';
+type Panel = keyof typeof PANELS;
+const EXTENSIONS = /\.(gp|gp3|gp4|gp5|gpx|xml|musicxml|alphatex|mid|midi)$/i;
+const ACCEPT = '.gp,.gp3,.gp4,.gp5,.gpx,.xml,.musicxml,.alphatex,.mid,.midi';
+const MAX_BYTES = 8 * 1024 * 1024;
+
+interface Loaded {
+  score: alphaTab.model.Score;
+  track: number;
+  lesson: Lesson;
+  timeline: Timeline;
+}
+
+function parseTex(tex: string) {
+  const importer = new alphaTab.importer.AlphaTexImporter();
+  importer.initFromString(tex, new alphaTab.Settings());
+  return importer.readScore();
+}
+
+/** A side sheet. Closed ones stay laid out (only hidden), so alphaTab can render and load audio inside. */
+function Drawer({ id, panel, close, children }: { id: Panel; panel: Panel | null; close: () => void; children: ReactNode }) {
+  return (
+    <aside id={`drawer-${id}`} className={`drawer${panel === id ? ' is-open' : ''}`} aria-label={PANELS[id]} data-testid={`drawer-${id}`}>
+      <button className="close" data-testid={`close-${id}`} onClick={close} aria-label={`Close ${PANELS[id]}`}>✕</button>
+      {children}
+    </aside>
+  );
+}
+
+export default function App() {
+  const { host, api, position, ready, playing, tick: playerTick, seek, error, setError } = usePlayer();
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [speed, setSpeed] = useState(1);
+  const [loop, setLoop] = useState<Loop>('all');
+  const [metronome, setMetronome] = useState(false);
+  const [leftHanded, setLeftHanded] = useState(false);
+  const [view, setView] = useState<View>('auto');
+  const [mode, setMode] = useState<keyof typeof MODES>('3d');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [busy, setBusy] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 700px)').matches);
+  const range = useRef<[number, number]>([0, Infinity]);
+  const [online, setOnline] = useState(navigator.onLine);
+  const close = () => setPanel(null);
+
+  // Drawers open below the top bar, so its buttons stay usable for switching between them.
+  const bar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => document.documentElement.style.setProperty('--bar', `${bar.current!.offsetHeight}px`));
+    observer.observe(bar.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  // Only "offline" is worth claiming: onLine=true does not prove the network works.
+  useEffect(() => {
+    const on = () => setOnline(navigator.onLine);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', on);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', on);
+    };
+  }, []);
+
+  useEffect(() => {
+    const mq = matchMedia('(max-width: 700px)');
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+
+  const show = useCallback((score: alphaTab.model.Score, lesson: Lesson, track?: number) => {
+    const tracks = fretTracks(score);
+    if (!tracks.length) throw new Error('This file has no fretted track (string and fret data), so there is nothing to show on the neck.');
+    const index = track ?? tracks[0];
+    const timeline = buildTimeline(score, index, new alphaTab.Settings(), lesson.shapes);
+    if (!timeline.steps.length) throw new Error('This track has no playable notes.');
+    api.current!.stop();
+    api.current!.playbackRange = null;
+    api.current!.renderScore(score, [index]);
+    seek(0);
+    setError('');
+    setLoaded({ score, track: index, lesson, timeline });
+  }, [api, seek, setError]);
+
+  /** Load a lesson from alphaTex; returns false (and shows why) if it does not parse. */
+  const open = useCallback((lesson: Lesson) => {
+    try {
+      show(parseTex(lesson.tex), lesson);
+      return true;
+    } catch (e) {
+      const err = e as Error & { iterateDiagnostics?: () => Iterable<{ message: string }> };
+      const detail = err.iterateDiagnostics ? [...err.iterateDiagnostics()].map((d) => d.message).join('; ') : '';
+      setError(`Could not load “${lesson.title}”: ${detail || err.message}`);
+      return false;
+    }
+  }, [show, setError]);
+
+  useEffect(() => void open(PRESETS[0]), [open]);
+
+  /** A .mid file has no strings or fingers, so the solver works them out before it reaches the stage. */
+  const importMidi = async (file: File, lesson: Lesson) => {
+    if (file.size > MAX_MIDI_BYTES) throw new Error('MIDI file is larger than 2 MB.');
+    const song = parseMidi(new Uint8Array(await file.arrayBuffer()));
+    if (!song.notes.length) throw new Error('This MIDI file has no pitched notes.');
+    const { notes, otherNotes } = mainTrack(song);
+    setBusy('Working out fingering…');
+    const reply = await new Promise<Parameters<Parameters<typeof startSolve>[2]>[0]>((done) => startSolve(notes, { preset: 'advanced' }, done));
+    if ('error' in reply) throw new Error(reply.error);
+    const missed = reply.solution.unplayableSlices.length;
+    lesson.tex = midiToTex(reply.solution, notes.map((n) => n.beat), notes.map((n) => n.beats), song.tempos[0].bpm);
+    lesson.mode = [
+      'MIDI · computed fingering, verify comfort',
+      missed && `${missed} unplayable slice${missed > 1 ? 's' : ''} left silent`,
+      otherNotes && `${otherNotes} notes on other tracks left out`,
+    ].filter(Boolean).join(' · ');
+    return open(lesson);
+  };
+
+  const importFile = async (file: File) => {
+    try {
+      if (!EXTENSIONS.test(file.name)) throw new Error('Unsupported file type.');
+      if (file.size > MAX_BYTES) throw new Error('File is larger than 8 MB.');
+      const lesson: Lesson = { id: `file:${file.name}`, title: file.name, mode: 'Your file · stays on this device', blurb: 'Read locally; nothing was uploaded.', shapes: {}, tex: '' };
+      if (/\.midi?$/i.test(file.name)) {
+        if (!(await importMidi(file, lesson))) return;
+      } else if (/\.alphatex$/i.test(file.name)) {
+        lesson.tex = await file.text();
+        if (!open(lesson)) return;
+      } else {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        show(alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes, new alphaTab.Settings()), lesson);
+      }
+      close();
+    } catch (e) {
+      setError(`Import failed: ${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  };
+  const drop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) void importFile(file);
+  };
+
+  const timeline = loaded?.timeline;
+  const tempo = loaded?.score.tempo ?? 0;
+  const sectionLoop = loop === 'pair' || loop === 'bars';
+
+  // Smooth position for drawing: alphaTab reports a few times a second, so interpolate between reports.
+  // While paused (and after seek or loop) it snaps to the reported tick.
+  const live = useRef({ playing: false, tick: 0, rate: 0, to: Infinity });
+  const shown = useRef(0);
+  live.current = { playing, tick: playerTick, rate: (tempo * speed * 960) / 60000, to: sectionLoop ? range.current[1] : (timeline?.end ?? Infinity) };
+  const clock = useCallback(() => {
+    const s = live.current;
+    if (!s.playing) return (shown.current = s.tick);
+    const p = position.current;
+    const rate = p.rate ? Math.min(s.rate * 1.5, Math.max(s.rate * 0.6, p.rate)) : s.rate;
+    let t = p.tick + Math.min(180, performance.now() - p.at) * rate;
+    // Never step backwards for a late report; a big jump back is a loop or a seek.
+    if (t < shown.current && shown.current - t < 240) t = shown.current;
+    return (shown.current = Math.min(t, s.to - 2));
+  }, [position]);
+
+  // The React side only re-renders when the note or half-beat changes.
+  const [playTick, setPlayTick] = useState(0);
+  useEffect(() => {
+    if (!playing || !timeline) return;
+    let frame = 0;
+    let key = '';
+    const run = () => {
+      const t = clock();
+      const now = `${stepIndexAt(timeline.steps, t)}:${Math.floor(t / 480)}`;
+      if (now !== key) {
+        key = now;
+        setPlayTick(t);
+      }
+      frame = requestAnimationFrame(run);
+    };
+    run();
+    return () => cancelAnimationFrame(frame);
+  }, [playing, timeline, clock]);
+  const tick = playing ? Math.min(playTick, live.current.to - 2) : playerTick;
+  const segment = timeline && segmentAt(timeline.segments, tick);
+
+  // Loop range: fixed when chosen, recomputed only if the player is moved outside it.
+  const applyLoop = useCallback((mode: Loop, at: number) => {
+    const a = api.current;
+    if (!a || !timeline) return;
+    let from = 0;
+    let to = timeline.end;
+    if (mode === 'pair') {
+      const k = Math.max(0, timeline.segments.indexOf(segmentAt(timeline.segments, at)!));
+      const start = Math.min(k, Math.max(0, timeline.segments.length - 2));
+      from = timeline.segments[start].tick;
+      to = timeline.segments[Math.min(start + 1, timeline.segments.length - 1)].end;
+    } else if (mode === 'bars') {
+      const bar = Math.max(0, timeline.bars.findLastIndex((b) => b.tick <= at));
+      const start = Math.min(bar, Math.max(0, timeline.bars.length - 4));
+      from = timeline.bars[start].tick;
+      to = timeline.bars[Math.min(start + 3, timeline.bars.length - 1)].end;
+    }
+    range.current = [from, to];
+    a.isLooping = mode !== 'off';
+    a.playbackRange = mode === 'pair' || mode === 'bars' ? { startTick: from, endTick: to - 1 } : null;
+  }, [api, timeline]);
+
+  useEffect(() => {
+    const a = api.current;
+    if (!a) return;
+    a.playbackSpeed = speed;
+    a.metronomeVolume = metronome ? 1 : 0;
+    position.current.rate = 0;
+  }, [api, position, speed, metronome, ready, loaded]);
+  useEffect(() => applyLoop(loop, 0), [applyLoop, loop, ready]);
+
+  const goTo = useCallback((t: number) => {
+    if ((loop === 'pair' || loop === 'bars') && (t < range.current[0] || t >= range.current[1])) applyLoop(loop, t);
+    shown.current = t;
+    setPlayTick(t);
+    seek(t);
+  }, [loop, applyLoop, seek]);
+
+  const stepBy = useCallback((dir: 1 | -1) => {
+    if (!timeline) return;
+    api.current?.pause();
+    const i = stepIndexAt(timeline.steps, tick);
+    goTo(timeline.steps[(i + dir + timeline.steps.length) % timeline.steps.length].tick);
+  }, [api, timeline, tick, goTo]);
+  const chordBy = useCallback((dir: 1 | -1) => {
+    if (!timeline || !segment) return;
+    api.current?.pause();
+    const n = timeline.segments.length;
+    goTo(timeline.segments[(timeline.segments.indexOf(segment) + dir + n) % n].tick);
+  }, [api, timeline, segment, goTo]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return setPanel(null);
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY)$/.test((e.target as HTMLElement).tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === 'Space') api.current?.playPause();
+      else if (e.code === 'ArrowRight') stepBy(1);
+      else if (e.code === 'ArrowLeft') stepBy(-1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [api, stepBy]);
+
+  const next = timeline && nextSegment(timeline.segments, segment, ...(sectionLoop ? range.current : [0, Infinity]));
+  const beatsLeft = segment && next ? Math.max(1, Math.ceil((segment.end - tick) / 960)) : 0;
+
+  const step = timeline?.steps[stepIndexAt(timeline.steps, tick)];
+  const barSteps = timeline?.steps.filter((s) => s.bar === step?.bar) ?? [];
+  const [first, last] = useMemo(() => {
+    const top = timeline?.maxFret ?? 0;
+    if (view !== 'auto') return VIEWS[view];
+    return [0, Math.max(top, narrow || mode === 'reel' ? 5 : 7)] as const;
+  }, [view, narrow, mode, timeline]);
+  const hidden = timeline?.steps.some((s) => s.notes.some((n) => n.fret > 0 && (n.fret <= first || n.fret > last)));
+  const estimated = timeline?.steps.some((s) => s.notes.some((n) => n.estimated));
+  const tracks = loaded ? fretTracks(loaded.score) : [];
+  const preset = PRESETS.some((p) => p.id === loaded?.lesson.id);
+  const clockText = (t: number) => {
+    const seconds = tempo ? Math.round((t / 960) * (60 / (tempo * speed))) : 0;
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  };
+
+  return (
+    <div
+      className={`app mode-${mode}${panel ? ' has-drawer' : ''}`}
+      onDragOver={(e) => (e.preventDefault(), setDragging(true))}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
+      onDrop={drop}
+    >
+      <header className="topbar" ref={bar}>
+        <p className="brand">Fretwise</p>
+        <select className="song" data-testid="song" aria-label="Song" value={loaded?.lesson.id ?? ''} onChange={(e) => {
+          const p = PRESETS.find((x) => x.id === e.target.value);
+          if (p) open(p);
+        }}>
+          {loaded && !preset && <option value={loaded.lesson.id}>{loaded.lesson.title}</option>}
+          {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+        </select>
+        {!online && <p className="offline" role="status" data-testid="offline">Offline</p>}
+        <div className="seg" role="group" aria-label="View">
+          {(Object.keys(MODES) as (keyof typeof MODES)[]).map((m) => (
+            <button key={m} data-testid={`view-${m}`} aria-pressed={mode === m} onClick={() => setMode(m)}>{MODES[m]}</button>
+          ))}
+        </div>
+        <nav aria-label="Tools">
+          {(Object.keys(PANELS) as Panel[]).map((p) => (
+            <button key={p} data-testid={`open-${p}`} aria-expanded={panel === p} aria-controls={`drawer-${p}`} onClick={() => setPanel(panel === p ? null : p)}>{PANELS[p]}</button>
+          ))}
+        </nav>
+      </header>
+
+      {error && (
+        <p className="error" role="alert">
+          {error} <button onClick={() => setError('')} aria-label="Dismiss">✕</button>
+        </p>
+      )}
+      {busy && <p className="error busy" role="status">{busy}</p>}
+      {dragging && <div className="dropveil" aria-hidden="true">Drop a tab or MIDI file to put it on the stage</div>}
+
+      <main className="screen">
+        <h1 className="sr">{loaded?.lesson.title ?? 'Loading…'}</h1>
+        <div className="frame">
+          <section className="strip cards">
+            <ChordBox label="Current chord" title="Now" segment={segment} leftHanded={leftHanded} />
+            <div className="nextwrap">
+              <ChordBox label="Next chord" title="Next" segment={next} leftHanded={leftHanded} soon={beatsLeft === 1} />
+              <p className="countdown" aria-label={next ? `in ${beatsLeft} beats` : undefined}>
+                {next && beatsLeft <= 8 ? Array.from({ length: beatsLeft }, (_, i) => <i key={i} />) : next ? `${beatsLeft} beats` : ''}
+              </p>
+            </div>
+          </section>
+
+          <section className={`stage${!playing && tick === 0 ? ' idle' : ''}`} aria-label="Fretboard">
+            {timeline && (
+              <>
+                <div className="highway">
+                  <Highway timeline={timeline} clock={clock} playing={playing} leftHanded={leftHanded} />
+                </div>
+                <div className="neck">
+                  <Fretboard timeline={timeline} tick={tick} first={first} last={last} leftHanded={leftHanded} next={next} animate />
+                </div>
+              </>
+            )}
+            {barSteps.some((s) => s.strum) && (
+              <ol className="strum" aria-label="Strumming pattern for this bar">
+                {barSteps.map((s) => (
+                  <li key={s.tick} aria-current={s === step ? 'step' : undefined}>
+                    {s.strum === 'D' ? '↓' : s.strum === 'U' ? '↑' : '·'}
+                    <small>{s.strum === 'D' ? 'down' : s.strum === 'U' ? 'up' : ''}</small>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {barSteps.some((s) => s.text) && (
+              <ol className="strum" aria-label="Picking fingers for this bar">
+                {barSteps.map((s) => <li key={s.tick} aria-current={s === step ? 'step' : undefined}>{s.text || '·'}</li>)}
+              </ol>
+            )}
+            <p className="chips">
+              {loaded && <span data-testid="song-kind">{loaded.lesson.mode}</span>}
+              <span>● finger ■ fret</span>
+              {estimated && <span>Some finger numbers are estimates</span>}
+              {hidden && <span>Some notes are outside this fret view</span>}
+            </p>
+          </section>
+        </div>
+      </main>
+
+      <section className="controls" aria-label="Playback">
+        <div className="timeline">
+          <span>{clockText(tick)}</span>
+          <input type="range" data-testid="scrub" aria-label="Position" min={0} max={Math.max(0, (timeline?.end ?? 1) - 1)} step={1} value={Math.round(tick)}
+            style={{ ['--done' as string]: `${timeline ? (tick / timeline.end) * 100 : 0}%` }}
+            onChange={(e) => goTo(Number(e.target.value))} />
+          <span>{clockText(timeline?.end ?? 0)}</span>
+        </div>
+        <div className="transport">
+          <button onClick={() => (api.current?.stop(), goTo(range.current[0]))} aria-label="Restart" title="Restart">⟲</button>
+          <button onClick={() => chordBy(-1)} aria-label="Previous chord" title="Previous chord">«</button>
+          <button onClick={() => stepBy(-1)} aria-label="Previous beat" title="Previous beat (←)">‹</button>
+          <button className="primary" data-testid="play" disabled={!ready} onClick={() => api.current?.playPause()}>
+            {!ready ? 'Loading sound…' : playing ? '❚❚ Pause' : '▶ Play'}
+          </button>
+          <button data-testid="next-beat" onClick={() => stepBy(1)} aria-label="Next beat" title="Next beat (→)">›</button>
+          <button data-testid="next-chord-btn" onClick={() => chordBy(1)} aria-label="Next chord" title="Next chord">»</button>
+        </div>
+        <div className="options">
+          <label>Speed
+            <select data-testid="speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+              {SPEEDS.map((s) => <option key={s} value={s}>{s * 100}%</option>)}
+            </select>
+          </label>
+          <label>Loop
+            <select data-testid="loop" value={loop} onChange={(e) => setLoop(e.target.value as Loop)}>
+              <option value="off">Off</option>
+              <option value="all">All</option>
+              <option value="pair">2 chords</option>
+              <option value="bars">4 bars</option>
+            </select>
+          </label>
+          <span className="bpm" title={timeline ? `${tuningLabel(timeline.tuning)}${timeline.capo ? `, capo ${timeline.capo}` : ''}` : ''}>{Math.round(tempo * speed)} BPM</span>
+          <label className="toggle" title="Metronome"><input type="checkbox" checked={metronome} onChange={(e) => setMetronome(e.target.checked)} /><span aria-hidden="true">♩</span><em className="sr">Metronome</em></label>
+          <label className="toggle" title="Left-handed"><input type="checkbox" data-testid="left" checked={leftHanded} onChange={(e) => setLeftHanded(e.target.checked)} /><span aria-hidden="true">L</span><em className="sr">Left-handed</em></label>
+        </div>
+      </section>
+
+      <Drawer id="tab" panel={panel} close={close}>
+        <h2>Tab</h2>
+        <div className="row">
+          {tracks.length > 1 && loaded && (
+            <label>Track
+              <select value={loaded.track} onChange={(e) => show(loaded.score, loaded.lesson, Number(e.target.value))}>
+                {tracks.map((i) => <option key={i} value={i}>{loaded.score.tracks[i].name || `Track ${i + 1}`}</option>)}
+              </select>
+            </label>
+          )}
+          <label>Frets on the neck
+            <select value={view} onChange={(e) => setView(e.target.value as View)}>
+              <option value="auto">Auto</option>
+              {Object.keys(VIEWS).map((v) => <option key={v} value={v}>{v.replace('-', ' to ')}</option>)}
+            </select>
+          </label>
+          {timeline && <span className="muted">{tuningLabel(timeline.tuning)}{timeline.capo ? `, capo ${timeline.capo}` : ''}</span>}
+        </div>
+        <div className="tab" ref={host} />
+        <p className="legend">
+          White dot: fretting finger (1 index to 4 little, T thumb) · Ring: open string · Dashed: coming next · Glowing string: play now · Orange arrow: bend (½ half step, full whole step) · Arc H / P: hammer-on / pull-off · Diamond: harmonic
+        </p>
+      </Drawer>
+
+      <Drawer id="import" panel={panel} close={close}>
+        <h2>Import your own</h2>
+        <p>Drop a file anywhere on the stage, or choose one. It is read in this browser and never uploaded. Use files you have the right to use.</p>
+        <label className="dropzone">
+          Guitar Pro (.gp .gp3 .gp4 .gp5 .gpx), MusicXML, alphaTex or MIDI
+          <input type="file" data-testid="import" accept={ACCEPT} onChange={(e) => (e.target.files?.[0] && void importFile(e.target.files[0]), (e.target.value = ''))} />
+        </label>
+        <p className="muted">MIDI has no strings or fingers: they are computed, in 4/4 at the file’s first tempo, rounded to sixteenth notes. Check they feel comfortable.</p>
+      </Drawer>
+
+      <Drawer id="midi" panel={panel} close={close}>
+        <Solver open={panel === 'midi'} leftHanded={leftHanded} narrow />
+      </Drawer>
+
+      <Drawer id="create" panel={panel} close={close}>
+        {loaded && <Creator lesson={loaded.lesson} preview={open} />}
+      </Drawer>
+    </div>
+  );
+}
