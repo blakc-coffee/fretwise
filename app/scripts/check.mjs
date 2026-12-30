@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as alphaTab from '@coderline/alphatab';
 import { buildTimeline, nextSegment, segmentAt, tuningLabel } from '../src/music/timeline.ts';
+import { asciiTabToTex, parseAsciiTab } from '../src/music/asciiTab.ts';
+import { loadTheme, saveTheme, THEMES } from '../src/lib/themes.ts';
 
 const dir = new URL('../src/presets/', import.meta.url);
 const settings = new alphaTab.Settings();
@@ -40,4 +42,50 @@ assert.equal(tuningLabel(t[1].tuning), 'Standard E A D G B E');
 // Repeats must follow playback order, and unannotated chords must be inferred from the notes.
 const rep = load('\\tempo 90\n.\n\\ro (0.1 1.2 2.3 2.4 0.5).1 |\\rc 2 (0.1 0.2 0.3 2.4 2.5 0.6).1');
 assert.deepEqual(rep.segments.map((s) => s.name), ['Am', 'Em', 'Am', 'Em']);
+
+// Text tab: supplied positions only, equal beats, and a clear error instead of a guess.
+const tab = parseAsciiTab(readFileSync(new URL('./fixtures/text-tab.txt', import.meta.url), 'utf8'));
+assert.equal(tab.ignoredLines, 1);
+const tabTex = asciiTabToTex(tab, 72);
+assert.equal(tabTex, '\\tempo 72\n\\instrument 27\n.\n(0.1 1.2 0.3).4 (2.3).4 (10.1 10.2).4 (3.6).4 |\n(0.6).4 (1.6).4 r.4 r.4\n');
+assert.deepEqual(
+  load(tabTex).steps.filter((s) => s.notes.length).map((s) => s.notes.map((n) => `${n.fret}.${n.row + 1}`).sort()),
+  [['0.1', '0.3', '1.2'], ['2.3'], ['10.1', '10.2'], ['3.6'], ['0.6'], ['1.6']],
+);
+assert.throws(() => asciiTabToTex(tab, 0), /BPM/);
+const rows = (...bodies) => bodies.map((body, k) => `${'eBGDAE'[k]}|${body}`).join('\n');
+const block = (...bodies) => rows(...bodies, ...Array(6 - bodies.length).fill('-----|'));
+for (const [text, reason] of [
+  ['just words', /No tab rows/],
+  [block(), /no fret numbers/],
+  [rows('-0---|', '-----|', '-----|', '-----|', '-----|'), /5 of 6 rows/],
+  [block('-0---|').replace('G|-----|\n', ''), /expected the G string/],
+  [block('-0---|').replace('G|', ''), /no string name/],
+  [block('-0---|').replace('E|', 'D|'), /standard tuning/],
+  [`Capo 2\n${block('-0---|')}`, /capo/],
+  [block('-0--|'), /does not line up/],
+  [block('-0-|-|'), /Bar lines do not line up/],
+  [block('-10--|', '--8--|'), /starts at a different column/],
+  [block('-5h7-|'), /“h” is not supported/],
+  [block('-35--|'), /not a fret/],
+]) assert.throws(() => parseAsciiTab(text), reason);
+
+// Themes: Classic Amber by default, choices persist, bad or blocked storage is harmless.
+const kept = new Map();
+const store = () => ({ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v) });
+assert.equal(loadTheme(store), 'amber');
+const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+for (const { id } of THEMES) {
+  saveTheme(id, store);
+  assert.equal(loadTheme(store), id);
+  assert.ok(styles.includes(`[data-theme="${id}"]`), `${id} has colours`);
+}
+for (const key of kept.keys()) kept.set(key, 'nonsense');
+assert.equal(loadTheme(store), 'amber');
+const blocked = () => {
+  throw new Error('blocked');
+};
+saveTheme('teal', blocked);
+assert.equal(loadTheme(blocked), 'amber');
+console.log('OK: text tab and theme checks passed');
 console.log('OK: preset and timeline checks passed');

@@ -3,10 +3,8 @@ import { stepIndexAt } from '../music/lookup.ts';
 import type { Timeline } from '../music/timeline.ts';
 
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const BONE = '#f6efe0';
-const AMBER = '#ffad4d';
-const COPPER = '#d9783a';
-const INK = '#1a120d';
+/** A #rrggbb theme colour with transparency. */
+const fade = (hex: string, alpha: number) => `${hex}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
 
 interface Props {
   timeline: Timeline;
@@ -14,15 +12,19 @@ interface Props {
   clock: () => number;
   playing: boolean;
   leftHanded: boolean;
+  /** The colours come from the CSS theme; a new value makes the canvas read them again. */
+  theme: string;
 }
 
 /** Notes flow along one lane per string (same order as the neck) into a glowing "play now" line. */
-export default function Highway({ timeline, clock, playing, leftHanded }: Props) {
+export default function Highway({ timeline, clock, playing, leftHanded, theme }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = ref.current!;
     const g = canvas.getContext('2d')!;
+    const css = getComputedStyle(document.documentElement);
+    const [ACCENT, BONE, COPPER, DARK, INK] = ['--accent', '--bone', '--copper', '--dark', '--ink'].map((name) => css.getPropertyValue(name).trim());
     const still = matchMedia('(prefers-reduced-motion: reduce)');
     let width = 0;
     let height = 0;
@@ -86,21 +88,21 @@ export default function Highway({ timeline, clock, playing, leftHanded }: Props)
       g.lineCap = 'round';
       for (const bar of bars) {
         if (bar.end < from || bar.tick > to) continue;
-        for (let t = bar.tick; t < bar.end; t += 960) line(X(x(t)), top, X(x(t)), height - 6, t === bar.tick ? 'rgba(246,239,224,.3)' : 'rgba(246,239,224,.09)', t === bar.tick ? 2 : 1);
+        for (let t = bar.tick; t < bar.end; t += 960) line(X(x(t)), top, X(x(t)), height - 6, fade(INK, t === bar.tick ? 0.3 : 0.09), t === bar.tick ? 2 : 1);
       }
-      for (let row = 0; row < strings; row++) line(0, y(row), width, y(row), 'rgba(217,170,120,.28)', 0.8 + row * 0.35);
+      for (let row = 0; row < strings; row++) line(0, y(row), width, y(row), fade(BONE, 0.25), 0.8 + row * 0.35);
       for (const s of segments) {
         if (!s.name || s.end < from || s.tick > to) continue;
         const cx = X(Math.max(x(s.tick), Math.min(hit, x(s.end) - 40)));
-        label(s.name, Math.max(22, Math.min(width - 22, cx + dir * 4)), 11, 13, AMBER);
+        label(s.name, Math.max(22, Math.min(width - 22, cx + dir * 4)), 11, 13, ACCENT);
       }
 
       // Hit line.
       const pulse = idle ? 0.55 + 0.45 * Math.sin(now / 420) : 1;
       g.save();
-      g.shadowColor = AMBER;
+      g.shadowColor = ACCENT;
       g.shadowBlur = 16 * pulse + 4;
-      line(X(hit), top - 4, X(hit), height - 4, `rgba(255,190,110,${0.55 + 0.4 * pulse})`, 3);
+      line(X(hit), top - 4, X(hit), height - 4, fade(ACCENT, 0.55 + 0.4 * pulse), 3);
       g.restore();
 
       let first = stepIndexAt(steps, Math.max(0, from));
@@ -115,35 +117,35 @@ export default function Highway({ timeline, clock, playing, leftHanded }: Props)
         for (const n of step.notes) {
           const cy = y(n.row);
           const tail = x(step.end) - radius;
-          if (tail > sx + radius) line(X(sx), cy, X(tail), cy, sounding ? 'rgba(255,173,77,.75)' : 'rgba(217,120,58,.35)', radius * 0.5);
+          if (tail > sx + radius) line(X(sx), cy, X(tail), cy, sounding ? fade(ACCENT, 0.75) : fade(COPPER, 0.35), radius * 0.5);
 
           const target = n.slideTo !== undefined || n.legato ? steps.slice(i + 1, i + 4).find((s) => s.notes.some((m) => m.row === n.row)) : undefined;
           if (target) {
             const tx = x(target.tick);
             if (n.legato) {
-              g.strokeStyle = AMBER;
+              g.strokeStyle = ACCENT;
               g.lineWidth = 2.5;
               g.beginPath();
               g.moveTo(X(sx), cy - radius);
               g.quadraticCurveTo(X((sx + tx) / 2), cy - radius - 16, X(tx), cy - radius);
               g.stroke();
               label(n.legato.kind, X((sx + tx) / 2), cy - radius - 13, 12, BONE);
-            } else line(X(sx + radius * 0.5), cy + radius * 0.6, X(tx - radius * 0.5), cy - radius * 0.6, AMBER, 4);
+            } else line(X(sx + radius * 0.5), cy + radius * 0.6, X(tx - radius * 0.5), cy - radius * 0.6, ACCENT, 4);
           }
 
           const passed = tick >= step.end;
           g.globalAlpha = passed ? 0.3 : 1;
           if (sounding) {
             g.save();
-            g.shadowColor = AMBER;
+            g.shadowColor = ACCENT;
             g.shadowBlur = 22;
-            g.fillStyle = AMBER;
+            g.fillStyle = ACCENT;
             g.beginPath();
             g.arc(X(sx), cy, radius + 2, 0, Math.PI * 2);
             g.fill();
             g.restore();
             if (age < 320 && playing && !still.matches) {
-              g.strokeStyle = `rgba(255,200,130,${1 - age / 320})`;
+              g.strokeStyle = fade(ACCENT, 1 - age / 320);
               g.lineWidth = 2;
               g.beginPath();
               g.arc(X(hit), cy, radius + (age / 320) * 20, 0, Math.PI * 2);
@@ -159,7 +161,7 @@ export default function Highway({ timeline, clock, playing, leftHanded }: Props)
             g.closePath();
           } else g.arc(X(sx), cy, radius - (n.fret === 0 ? 2 : 0), 0, Math.PI * 2);
           if (n.fret === 0 && !n.harmonic) {
-            g.fillStyle = INK;
+            g.fillStyle = DARK;
             g.fill();
             g.strokeStyle = BONE;
             g.lineWidth = 2.5;
@@ -167,31 +169,32 @@ export default function Highway({ timeline, clock, playing, leftHanded }: Props)
           } else {
             g.fillStyle = BONE;
             g.fill();
-            label(n.finger, X(sx), cy + 1, radius * 1.3, INK, 900);
+            label(n.finger, X(sx), cy + 1, radius * 1.3, DARK, 900);
             // Fret number in a square tag, so it cannot be mistaken for the finger.
             const size = Math.max(12, radius * 0.85);
             const bx = X(sx) + dir * radius * 0.95 - size / 2;
             g.fillStyle = COPPER;
             g.fillRect(bx, cy + radius * 0.2, size, size);
-            label(String(n.fret), bx + size / 2, cy + radius * 0.2 + size / 2 + 0.5, size * 0.78, INK);
+            label(String(n.fret), bx + size / 2, cy + radius * 0.2 + size / 2 + 0.5, size * 0.78, DARK);
           }
-          if (n.bend) label(`↑ ${n.bend}`, X(sx), cy - radius - 8, 12, AMBER);
+          if (n.bend) label(`↑ ${n.bend}`, X(sx), cy - radius - 8, 12, ACCENT);
           g.globalAlpha = 1;
         }
       }
 
       for (let row = 0; row < strings; row++) {
-        g.fillStyle = INK;
+        g.fillStyle = DARK;
         g.fillRect(leftHanded ? width - 18 : 0, y(row) - 8, 18, 16);
-        label(NAMES[tuning[row] % 12], X(9), y(row), 11, 'rgba(246,239,224,.75)', 700);
+        label(NAMES[tuning[row] % 12], X(9), y(row), 11, fade(INK, 0.75), 700);
       }
+      if (canvas.dataset.renderedTheme !== theme) canvas.dataset.renderedTheme = theme;
     };
     frame = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
     };
-  }, [timeline, clock, playing, leftHanded]);
+  }, [timeline, clock, playing, leftHanded, theme]);
 
   return <canvas ref={ref} data-testid="highway" role="img" aria-label="Upcoming notes, one lane per string, moving toward the play-now line" />;
 }

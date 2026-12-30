@@ -69,10 +69,10 @@ export default function Fretboard({ timeline, tick, first, last, leftHanded, nex
     <svg className="fretboard" viewBox={`0 ${-headroom} ${width} ${height + headroom}`} role="img" aria-label={description} data-testid="fretboard" data-left={leftHanded}>
       <defs>
         <linearGradient id={`${id}w`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#2a130c" />
-          <stop offset=".45" stopColor="#4a2417" />
-          <stop offset=".7" stopColor="#3b1c12" />
-          <stop offset="1" stopColor="#1f0e09" />
+          <stop offset="0" style={{ stopColor: 'var(--wood-1)' }} />
+          <stop offset=".45" style={{ stopColor: 'var(--wood-2)' }} />
+          <stop offset=".7" style={{ stopColor: 'var(--wood-3)' }} />
+          <stop offset="1" style={{ stopColor: 'var(--wood-4)' }} />
         </linearGradient>
         <linearGradient id={`${id}f`} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0" stopColor="#6d655a" />

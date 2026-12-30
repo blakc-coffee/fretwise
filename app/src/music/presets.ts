@@ -7,6 +7,8 @@ export interface Lesson {
   blurb: string;
   shapes: Record<string, ChordShape>;
   tex: string;
+  /** The source had no rhythm (text tab): equal practice beats, supplied positions only. */
+  untimed?: boolean;
 }
 
 const meta = import.meta.glob<Omit<Lesson, 'tex'>>('../presets/*.json', { eager: true, import: 'default' });

@@ -88,6 +88,24 @@ try {
   await fresh.getByRole('heading', { name: 'Creep' }).waitFor();
   assert.match(await fresh.getByTestId('song-kind').textContent(), /Radiohead · your file test-pattern\.alphatex/);
   await play.filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
+
+  // Themes: the choice reaches the highway canvas and survives a reload.
+  await openMenu(fresh);
+  assert.equal(await fresh.getByTestId('theme-amber').getAttribute('aria-pressed'), 'true', 'Classic Amber is the default');
+  assert.equal(await overflow(fresh), 0, 'overflow with the menu open');
+  await fresh.getByTestId('theme-teal').click();
+  await fresh.locator('[data-testid="highway"][data-rendered-theme="teal"]').waitFor();
+  assert.equal(await fresh.getByTestId('highway').evaluate((c) => {
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i + 1] - data[i] > 80) return true;
+    return false;
+  }), true, 'the rendered highway uses the teal accent');
+  await fresh.reload();
+  await openMenu(fresh);
+  assert.equal(await fresh.getByTestId('theme-teal').getAttribute('aria-pressed'), 'true', 'theme persists');
+  assert.equal(await fresh.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#65ebd5');
+  ok('theme choice recolours the highway and survives a reload');
+
   await fresh.context().close();
   ok('a song card imports the supplied tab and enables Play');
 
@@ -105,7 +123,7 @@ try {
   const finger = await page.locator('.stage .finger').first().evaluate((t) => ({ text: t.textContent, size: t.getBoundingClientRect().height, dot: getComputedStyle(t.previousElementSibling).fill }));
   assert.match(finger.text, /^[1-4T]$/);
   assert.ok(finger.size >= 24, `finger numeral ${finger.size}px tall`);
-  assert.equal(finger.dot, 'rgb(246, 239, 224)');
+  assert.equal(finger.dot, 'rgb(255, 241, 217)');
   await page.screenshot({ path: `${shots}desktop_stage_3d.png` });
   ok('featured original demo loads with large bone-white finger dots and closed drawers');
 
@@ -320,6 +338,25 @@ try {
   await page.getByRole('alert').filter({ hasText: 'Unsupported' }).waitFor();
   ok('bad and unsupported files show an error');
 
+  // Text tab: an original exercise, uploaded and then pasted.
+  const textTab = readFileSync(new URL('./fixtures/text-tab.txt', import.meta.url), 'utf8');
+  await page.getByTestId('import').setInputFiles({ name: 'exercise.txt', mimeType: 'text/plain', buffer: Buffer.from(textTab) });
+  await page.getByRole('heading', { name: 'exercise.txt' }).waitFor();
+  assert.match(await page.getByTestId('song-kind').textContent(), /original rhythm unknown/);
+  assert.deepEqual((await dots(page)).map((d) => d.slice(0, 3)), ['1:1'], 'only supplied positions are drawn');
+  assert.equal(await count(page, 'open'), 2);
+  await panel(page, 'library');
+  await page.getByTestId('text-tab').click();
+  await page.getByTestId('text-tab-input').fill(textTab.replace('G|', 'X|'));
+  await page.getByTestId('text-tab-open').click();
+  await page.getByRole('alert').filter({ hasText: 'no string name' }).waitFor();
+  await page.getByTestId('text-tab-bpm').fill('72');
+  await page.getByTestId('text-tab-input').fill(textTab);
+  await page.getByTestId('text-tab-open').click();
+  await page.getByRole('heading', { name: 'Pasted tab.txt' }).waitFor();
+  assert.match(await page.locator('.chips').textContent(), /Original rhythm unknown/);
+  ok('text tab: upload and paste use only supplied positions and disclose the unknown rhythm');
+
   // A .mid dropped on the stage gets computed fingering and plays there.
   const dataTransfer = await page.evaluateHandle((bytes) => {
     const d = new DataTransfer();
@@ -508,7 +545,7 @@ try {
   assert.deepEqual((await page.locator('#drawer-library [data-testid^="song-"]').evaluateAll((o) => o.map((x) => x.dataset.testid.slice(5)))).filter((v) => /^[0-6]-/.test(v)),
     ['0-evening-bridge', '1-open-chords', '2-barre', '3-strumming', '4-riff', '5-fingerstyle', '6-play-along']);
   await song(page, '1-open-chords');
-  assert.equal(await page.locator('.stage .ghost circle').first().evaluate((c) => getComputedStyle(c).fill), 'rgba(43, 36, 30, 0.92)');
+  assert.equal(await page.locator('.stage .ghost circle').first().evaluate((c) => getComputedStyle(c).fill), 'rgb(44, 33, 24)');
   await page.locator('.stage').screenshot({ path: `${shots}ghost_contrast.png` });
   ok('picker lists the demo and all six lessons; dark ghost dots behind white numerals');
 

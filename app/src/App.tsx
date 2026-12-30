@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import ChordBox from './components/ChordBox.tsx';
 import Creator from './components/Creator.tsx';
@@ -7,9 +7,11 @@ import Fretboard from './components/Fretboard.tsx';
 import Highway from './components/Highway.tsx';
 import { MAX_MIDI_BYTES, parseMidi } from './lib/midi.ts';
 import { startSolve } from './lib/solverClient.ts';
+import { loadTheme, saveTheme, THEMES } from './lib/themes.ts';
+import { asciiTabToTex, parseAsciiTab } from './music/asciiTab.ts';
 import { mainTrack, midiToTex } from './music/midiImport.ts';
 import { PRESETS, type Lesson } from './music/presets.ts';
-import { buildTimeline, fretTracks, nextSegment, segmentAt, stepIndexAt, tuningLabel, type Timeline } from './music/timeline.ts';
+import { buildTimeline, fretTracks, nextSegment, segmentAt, stepIndexAt, tuningLabel, type Segment, type Timeline } from './music/timeline.ts';
 import { usePlayer } from './player.ts';
 
 /** Playback rate limits, 1 = the speed written in the score. */
@@ -21,8 +23,8 @@ const TOOLS: Panel[] = ['tab', 'midi', 'create'];
 type View = 'auto' | keyof typeof VIEWS;
 type Loop = 'off' | 'all' | 'pair' | 'bars';
 type Panel = keyof typeof PANELS;
-const EXTENSIONS = /\.(gp|gp3|gp4|gp5|gpx|xml|musicxml|alphatex|mid|midi)$/i;
-const ACCEPT = '.gp,.gp3,.gp4,.gp5,.gpx,.xml,.musicxml,.alphatex,.mid,.midi';
+const EXTENSIONS = /\.(gp|gp3|gp4|gp5|gpx|xml|musicxml|alphatex|mid|midi|txt)$/i;
+const ACCEPT = '.gp,.gp3,.gp4,.gp5,.gpx,.xml,.musicxml,.alphatex,.mid,.midi,.txt';
 const MAX_BYTES = 8 * 1024 * 1024;
 /** Only `?practice=1` offers the original exercises; the regression tests use it. */
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
@@ -76,6 +78,11 @@ export default function App() {
   const range = useRef<[number, number]>([0, Infinity]);
   const [online, setOnline] = useState(navigator.onLine);
   const [imports, setImports] = useState<Loaded[]>([]);
+  const [tabText, setTabText] = useState('');
+  const [tabBpm, setTabBpm] = useState('80');
+  const [theme, setTheme] = useState(loadTheme);
+  // A layout effect runs before the highway's own effect, which then reads the new colours.
+  useLayoutEffect(() => void (document.documentElement.dataset.theme = theme), [theme]);
   const close = () => setPanel(null);
 
   // Opening the library moves focus to the current song; closing it hands focus back to its button.
@@ -136,7 +143,9 @@ export default function App() {
     const tracks = fretTracks(score);
     if (!tracks.length) throw new Error('This file has no fretted track (string and fret data), so there is nothing to show on the neck.');
     const index = track ?? tracks[0];
-    const timeline = buildTimeline(score, index, new alphaTab.Settings(), lesson.shapes);
+    const built = buildTimeline(score, index, new alphaTab.Settings(), lesson.shapes);
+    // Guessed chord shapes would draw notes that a text tab never contained.
+    const timeline = lesson.untimed ? { ...built, segments: built.segments.map(({ name: _name, shape: _shape, ...rest }) => rest as Segment) } : built;
     if (!timeline.steps.length) throw new Error('This track has no playable notes.');
     api.current!.stop();
     api.current!.playbackRange = null;
@@ -195,6 +204,12 @@ export default function App() {
         if (!(await importMidi(file, lesson))) return;
       } else if (/\.alphatex$/i.test(file.name)) {
         lesson.tex = await file.text();
+        if (!open(lesson)) return;
+      } else if (/\.txt$/i.test(file.name)) {
+        const tab = parseAsciiTab(await file.text());
+        lesson.tex = asciiTabToTex(tab, Number(tabBpm));
+        lesson.untimed = true;
+        lesson.mode = `Text tab · original rhythm unknown, equal beats${tab.ignoredLines ? ` · other text ignored (lines: ${tab.ignoredLines})` : ''} · ${mode}`;
         if (!open(lesson)) return;
       } else {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -381,6 +396,14 @@ export default function App() {
                 <button key={p} data-testid={`open-${p}`} aria-expanded={panel === p} aria-controls={`drawer-${p}`} onClick={() => (setPanel(panel === p ? null : p), closeMenu())}>{PANELS[p]}</button>
               ))}
             </nav>
+            <div className="themes" role="group" aria-label="Theme">
+              {THEMES.map((t) => (
+                <button key={t.id} data-testid={`theme-${t.id}`} aria-pressed={theme === t.id} onClick={() => (setTheme(t.id), saveTheme(t.id), closeMenu())}>
+                  <i className="swatch" data-theme={t.id} aria-hidden="true" />
+                  {t.name}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         <p className="brand">Fretwise</p>
@@ -427,7 +450,7 @@ export default function App() {
             {timeline && (
               <>
                 <div className="highway">
-                  <Highway timeline={timeline} clock={clock} playing={playing} leftHanded={leftHanded} />
+                  <Highway timeline={timeline} clock={clock} playing={playing} leftHanded={leftHanded} theme={theme} />
                 </div>
                 <div className="neck">
                   <Fretboard timeline={timeline} tick={tick} first={first} last={last} leftHanded={leftHanded} next={next} animate />
@@ -449,8 +472,9 @@ export default function App() {
                 {barSteps.map((s) => <li key={s.tick} aria-current={s === step ? 'step' : undefined}>{s.text || '·'}</li>)}
               </ol>
             )}
-            {(estimated || hidden) && (
+            {(estimated || hidden || loaded?.lesson.untimed) && (
               <p className="chips">
+                {loaded?.lesson.untimed && <span>Original rhythm unknown: each note or chord gets one equal beat</span>}
                 {estimated && <span>Some finger numbers are estimates</span>}
                 {hidden && <span>Some notes are outside this fret view</span>}
               </p>
@@ -504,7 +528,20 @@ export default function App() {
           Open your own tab
           <input type="file" data-testid="import" accept={ACCEPT} onChange={(e) => (e.target.files?.[0] && void importFile(e.target.files[0]), (e.target.value = ''))} />
         </label>
-        <p className="muted">Guitar Pro (.gp .gp3 .gp4 .gp5 .gpx), MusicXML (.musicxml .xml), alphaTex (.alphatex) or MIDI (.mid .midi, fingering is computed). Files stay on this device and are listed until you reload. Use files you have the right to use.</p>
+        <p className="muted">Guitar Pro (.gp .gp3 .gp4 .gp5 .gpx), MusicXML (.musicxml .xml), alphaTex (.alphatex), text tab (.txt, rhythm not included) or MIDI (.mid .midi, fingering is computed). Files stay on this device and are listed until you reload. Use files you have the right to use.</p>
+        <details>
+          <summary data-testid="text-tab">Paste a text tab</summary>
+          <div className="editors">
+            <p className="muted" id="text-tab-help">Use six rows named e B G D A E, high to low, with only dashes, bar lines and fret numbers. Only the positions you supply are used. Text tab does not record the original rhythm, so each note or chord gets one equal beat at the BPM below. Pictures of tabs cannot be read.</p>
+            <label>Practice BPM, also used for .txt files
+              <input type="number" data-testid="text-tab-bpm" inputMode="numeric" min={30} max={300} step={1} value={tabBpm} onChange={(e) => setTabBpm(e.target.value)} />
+            </label>
+            <label>Text tab
+              <textarea data-testid="text-tab-input" aria-describedby="text-tab-help" rows={8} wrap="off" autoCapitalize="off" spellCheck={false} value={tabText} onChange={(e) => setTabText(e.target.value)} />
+            </label>
+            <button data-testid="text-tab-open" disabled={!tabText.trim()} onClick={() => void importFile(new File([tabText], 'Pasted tab.txt'))}>Put it on the stage</button>
+          </div>
+        </details>
         <div ref={library} onKeyDown={songKeys}>
           {yours.length > 0 && (
             <>
@@ -556,7 +593,7 @@ export default function App() {
         {!loaded && <p className="muted">Open a song to see its tab.</p>}
         <div className="tab" ref={host} />
         <p className="legend">
-          White dot: fretting finger (1 index to 4 little, T thumb) · Orange square: fret number · Ring: open string · Dashed: coming next · Glowing string: play now · Orange arrow: bend (½ half step, full whole step) · Arc H / P: hammer-on / pull-off · Diamond: harmonic
+          Light dot: fretting finger (1 index to 4 little, T thumb) · Small square: fret number · Ring: open string · Dashed: coming next · Glowing string: play now · Curved arrow: bend (½ half step, full whole step) · Arc H / P: hammer-on / pull-off · Diamond: harmonic
         </p>
       </Drawer>
 
