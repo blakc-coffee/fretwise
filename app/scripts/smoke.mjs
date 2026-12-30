@@ -11,6 +11,8 @@ const shots = fileURLToPath(new URL('../../shots/', import.meta.url));
 mkdirSync(shots, { recursive: true });
 const server = await preview({ preview: { port: 4179, strictPort: true }, logLevel: 'warn' });
 const url = 'http://127.0.0.1:4179/';
+// The original exercises, which most checks below use, are only offered in practice mode.
+const practice = `${url}?practice=1`;
 const browser = await chromium.launch({ channel: 'msedge', args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
 // The older checks run with service workers blocked; Playwright announces that as a warning.
 const BLOCKED = 'Service Worker registration blocked by Playwright';
@@ -20,13 +22,14 @@ let passed = 0;
 const ok = (name) => (passed++, console.log('  ok', name));
 
 try {
-  const open = async (width, height) => {
+  const open = async (width, height, start = practice) => {
     const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
     await context.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : (external.push(r.request().url()), r.abort())));
     const page = await context.newPage();
     page.on('console', (m) => ['error', 'warning'].includes(m.type()) && m.text() !== BLOCKED && errors.push(`${width}px ${m.type()}: ${m.text()}`));
     page.on('pageerror', (e) => errors.push(`${width}px pageerror: ${e.message}`));
-    await page.goto(url);
+    await page.goto(start);
+    if (start !== practice) return page;
     await page.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
     // The Tab drawer is closed here: its score must still have rendered.
     await page.locator('.tab svg').first().waitFor({ state: 'attached' });
@@ -35,22 +38,60 @@ try {
   const chord = async (page) => [await page.getByTestId('current-chord').textContent(), await page.getByTestId('next-chord').textContent()];
   const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const count = (page, id) => page.getByTestId(id).count();
-  const song = (page, id) => page.getByTestId('song').selectOption(id);
+  const song = async (page, id) => {
+    await page.getByTestId('open-library').click();
+    await page.getByTestId(`song-${id}`).click();
+    await page.getByTestId('drawer-library').waitFor({ state: 'hidden' });
+  };
   const panel = (page, id) => page.getByTestId(`open-${id}`).click();
   const shut = (page, id) => page.getByTestId(`close-${id}`).click();
   /** Canvas pixels and timeline position, to prove something moved. */
   const frameOf = (page) => page.evaluate(() => ({ pixels: document.querySelector('[data-testid="highway"]').toDataURL(), at: Number(document.querySelector('[data-testid="scrub"]').value) }));
   const dots = (page) => page.getByTestId('dot').evaluateAll((els) => els.map((e) => e.dataset.pos).sort());
 
+  // Normal startup: nothing is loaded, the library is open and playback cannot start.
+  const fresh = await open(390, 844, url);
+  const cards = fresh.getByTestId('song-card');
+  await cards.first().waitFor();
+  assert.deepEqual(await cards.evaluateAll((all) => all.map((c) => `${c.firstChild.textContent} / ${c.querySelector('small').textContent}`)), [
+    'Under the Bridge / Red Hot Chili Peppers',
+    'Wonderwall / Oasis',
+    'Creep / Radiohead',
+    'Forget Her / Jeff Buckley',
+    'Wish You Were Here / Pink Floyd',
+  ]);
+  assert.equal(await fresh.locator('[data-testid^="song-0-"], [data-testid^="song-1-"]').count(), 0, 'no bundled exercises');
+  const play = fresh.getByTestId('play');
+  assert.equal(await play.textContent(), 'No song loaded');
+  await shut(fresh, 'library');
+  await fresh.locator('.topbar .brand').click();
+  await fresh.keyboard.press('Space');
+  await fresh.waitForTimeout(500);
+  assert.equal(await play.isDisabled(), true);
+  assert.equal(await play.textContent(), 'No song loaded');
+  assert.equal(await fresh.getByTestId('scrub').inputValue(), '0');
+  assert.equal(await overflow(fresh), 0);
+  await fresh.getByTestId('empty').getByRole('button').click();
+  ok('normal startup is empty, lists five song cards and cannot play');
+
+  // A card opens the file picker and loads whatever file is supplied; this one is a neutral test pattern.
+  const [chooser] = await Promise.all([fresh.waitForEvent('filechooser'), fresh.getByRole('button', { name: /^Creep/ }).click()]);
+  await chooser.setFiles({ name: 'test-pattern.alphatex', mimeType: 'text/plain', buffer: Buffer.from('\\tempo 90\n.\n3.6.4 2.5.4 0.4.4 0.3.4') });
+  await fresh.getByRole('heading', { name: 'Creep' }).waitFor();
+  assert.match(await fresh.getByTestId('song-kind').textContent(), /Radiohead · your file test-pattern\.alphatex/);
+  await play.filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
+  await fresh.context().close();
+  ok('a song card imports the supplied tab and enables Play');
+
   const page = await open(1440, 1000);
   ok('1440px loads and the SoundFont is ready');
 
   // The featured original demo, with every drawer closed.
-  assert.equal(await page.getByTestId('song').inputValue(), '0-evening-bridge');
+  assert.equal(await page.getByTestId('song-0-evening-bridge').getAttribute('aria-current'), 'true');
   assert.equal(await page.getByRole('heading', { level: 1 }).textContent(), 'Evening Bridge (Original)');
   assert.equal(await page.getByTestId('song-kind').textContent(), 'Original demo');
   assert.equal(await page.locator('.drawer.is-open').count(), 0);
-  for (const id of ['tab', 'import', 'midi', 'create']) assert.equal(await page.getByTestId(`drawer-${id}`).isVisible(), false, `${id} starts closed`);
+  for (const id of ['library', 'tab', 'midi', 'create']) assert.equal(await page.getByTestId(`drawer-${id}`).isVisible(), false, `${id} starts closed`);
   assert.equal(await page.locator('.legend').isVisible(), false);
   assert.deepEqual(await chord(page), ['G', 'Em7']);
   const finger = await page.locator('.stage .finger').first().evaluate((t) => ({ text: t.textContent, size: t.getBoundingClientRect().height, dot: getComputedStyle(t.previousElementSibling).fill }));
@@ -141,7 +182,7 @@ try {
   ok('Tab drawer shows the rendered score and closes with Escape');
 
   // Every drawer button stays clickable while another drawer is open.
-  for (const id of ['tab', 'import', 'midi', 'create', 'tab']) {
+  for (const id of ['tab', 'library', 'midi', 'create', 'tab']) {
     await panel(page, id);
     assert.equal(await page.locator('.drawer.is-open').getAttribute('data-testid'), `drawer-${id}`);
   }
@@ -149,7 +190,6 @@ try {
 
   // alphaTab draws its logo into the first system of scores over 10 bars, as part of the staff-line path.
   // So: the whole score must be painted and nothing may cover its top. The screenshot shows the logo itself.
-  await panel(page, 'import');
   const long = `\\tempo 90\n.\n${Array(16).fill('3.6.4 2.5.4 0.4.4 0.3.4').join(' |\n')}`;
   await page.getByTestId('import').setInputFiles({ name: 'sixteen-bars.alphatex', mimeType: 'text/plain', buffer: Buffer.from(long) });
   await page.getByRole('heading', { name: 'sixteen-bars.alphatex' }).waitFor();
@@ -221,7 +261,7 @@ try {
 
   // Real playback: the tick has to advance through chords, and a pair loop has to stay inside them.
   await song(page, '1-open-chords');
-  await page.getByTestId('speed').selectOption('1.25');
+  await page.getByTestId('speed').fill('1.25');
   await page.getByTestId('loop').selectOption('pair');
   await page.getByTestId('play').click();
   const seen = [];
@@ -441,8 +481,8 @@ try {
   await marks(page, 1440, 'desktop_techniques.png');
   await marks(mobile, 390, 'mobile_390_techniques.png');
 
-  // The six-button nav grid became one picker: every lesson must still be in it, plus the demo.
-  assert.deepEqual((await page.getByTestId('song').locator('option').evaluateAll((o) => o.map((x) => x.value))).filter((v) => /^[0-6]-/.test(v)),
+  // Practice mode: every lesson must be in the library, plus the demo.
+  assert.deepEqual((await page.locator('#drawer-library [data-testid^="song-"]').evaluateAll((o) => o.map((x) => x.dataset.testid.slice(5)))).filter((v) => /^[0-6]-/.test(v)),
     ['0-evening-bridge', '1-open-chords', '2-barre', '3-strumming', '4-riff', '5-fingerstyle', '6-play-along']);
   await song(page, '1-open-chords');
   assert.equal(await page.locator('.stage .ghost circle').first().evaluate((c) => getComputedStyle(c).fill), 'rgba(43, 36, 30, 0.92)');
@@ -467,7 +507,7 @@ try {
     const p = await context.newPage();
     p.on('console', (m) => ['error', 'warning'].includes(m.type()) && m.text() !== BLOCKED && errors.push(`${engine} ${m.type()}: ${m.text()}`));
     p.on('pageerror', (e) => errors.push(`${engine} pageerror: ${e.message}`));
-    await p.goto(url);
+    await p.goto(practice);
     await p.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
     const drawer = p.getByTestId('solver');
     await panel(p, 'midi');
@@ -505,6 +545,7 @@ try {
 
   // Offline: its own context with the service worker allowed. The server is shut down before reloading.
   const pwa = [];
+  const barre = readFileSync(new URL('../src/presets/2-barre.alphatex', import.meta.url));
   for (const width of [1440, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } });
     const p = await context.newPage();
@@ -513,8 +554,12 @@ try {
     const failed = [];
     context.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure()?.errorText}`));
     context.on('request', (r) => /^https?:/.test(r.url()) && !r.url().startsWith(url) && external.push(r.url()));
+    const supply = async () => {
+      await p.getByTestId('import').setInputFiles({ name: 'barre.alphatex', mimeType: 'text/plain', buffer: barre });
+      await p.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
+    };
     await p.goto(url);
-    await p.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
+    await supply();
     await p.evaluate(async () => void (await navigator.serviceWorker.ready));
     await p.waitForFunction(async () => {
       const all = [];
@@ -548,7 +593,8 @@ try {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     failed.length = 0;
     await p.reload();
-    await p.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
+    await p.getByTestId('empty').waitFor();
+    await supply();
     await p.locator('.tab svg').first().waitFor({ state: 'attached' });
     assert.equal(await p.locator('.brand').textContent(), 'Fretwise');
     console.log('     after offline reload: navigator.onLine =', await p.evaluate(() => navigator.onLine), 'controlled =', await p.evaluate(() => !!navigator.serviceWorker.controller));
@@ -556,9 +602,7 @@ try {
     await context.setOffline(false);
     await context.setOffline(true);
     await p.getByTestId('offline').waitFor({ timeout: 5000 });
-    await song(p, '2-barre');
     assert.deepEqual(await chord(p), ['F', 'C']);
-    await song(p, '1-open-chords');
     await p.getByTestId('play').click();
     await p.locator('.stage [data-testid="chordbox"], .strip [data-testid="current-chord"]').first().waitFor();
     await p.waitForFunction(() => document.querySelector('[data-testid="current-chord"]').textContent.includes('C'), null, { timeout: 20000 });
@@ -573,7 +617,7 @@ try {
     assert.deepEqual(failed, [], 'no failed requests offline');
     pwa.push({ width, serverStopped: width === 390, ...stored });
     for (const c of stored.caches) console.log(`     ${width}px cache ${c.name}: ${c.entries} entries, ${c.bytes} bytes`);
-    ok(`${width}px: offline reload${width === 390 ? ' with the server stopped' : ''} renders, switches lessons, plays and solves; 0 failed requests`);
+    ok(`${width}px: offline reload${width === 390 ? ' with the server stopped' : ''} starts empty, opens a supplied tab, plays and solves; 0 failed requests`);
     await context.close();
   }
   writeFileSync(`${shots}smoke_metrics.json`, JSON.stringify({ timings, pwa }, null, 2));
@@ -585,7 +629,7 @@ try {
     p.on('console', (m) => ['error', 'warning'].includes(m.type()) && m.text() !== BLOCKED && errors.push(`reduced ${m.type()}: ${m.text()}`));
     // The service worker shutdown test above stopped the server; start it again for this one.
     const again = await preview({ preview: { port: 4179, strictPort: true }, logLevel: 'warn' });
-    await p.goto(url);
+    await p.goto(practice);
     await p.getByTestId('play').filter({ hasText: 'Play' }).waitFor({ timeout: 60000 });
     await p.getByTestId('play').click();
     await p.waitForFunction(() => Number(document.querySelector('[data-testid="scrub"]').value) > 0);
