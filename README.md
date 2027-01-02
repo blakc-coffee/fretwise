@@ -1,32 +1,45 @@
 # Fretwise
 
-An interactive guitar-learning player that shows where to place your fingers, which strings to play, and what comes next.
+An interactive guitar practice app with synchronized tablature, a cinematic Three.js fretboard, suggested finger positions and guitar playback. Built with React, Vite, TypeScript and alphaTab.
 
-**[Live website](https://fretwise-ru8e.onrender.com)**
+[Live demo](https://fretwise-ru8e.onrender.com) · [Watch the original Evening Bridge demo](docs/demo/evening-bridge.mp4)
 
-![Desktop guitar practice view](docs/images/desktop.png)
+![Fretwise fretboard and practice controls](docs/images/desktop.png)
 
 ## Features
 
-- Animated perspective fretboard, glowing strings and upcoming finger positions.
-- Current and next chord diagrams, synchronized tablature and note highway.
-- Adjustable playback speed, looping, metronome and left-handed view.
-- Guitar Pro, MusicXML, alphaTex and MIDI support, processed locally in the browser.
-
-<img src="docs/images/mobile.png" width="260" alt="Mobile guitar practice view">
-
-## Stack
-
-React 19, TypeScript, Vite, alphaTab, SVG, Canvas and Web Audio. The player is entirely client-side, with an optional browser-local MIDI fingering solver and offline PWA support.
+- 3D fretboard, chord diagrams, scrolling tablature and suggested hand poses.
+- Playback speed, loops, string vibration, slides, hammer-ons, pull-offs and bends.
+- Local Guitar Pro, MusicXML, MIDI, text-tab and tab-image imports with offline OCR.
+- Chord finder, electric/acoustic skins and a sharded local song catalogue.
+- Deterministic timing, local WAV alignment, SQLite batch checkpoints and on-demand vertical video exports.
 
 ## Run locally
 
-Requires Node.js 24.
+Requires Node 24 and npm.
 
-    cd app
-    npm ci
-    npm run dev
+```bash
+cd app
+npm ci
+npm run dev
+```
 
-Production: `npm run build` builds to `app/dist`. The Render static site uses the `app` root, `npm ci && npm run build`, and `dist` as the publish directory.
+Use `?practice=1` for the original exercises. The private catalogue is optional and is served only by the local development or preview server. Put authorized local material in the private catalogue workflow described by `app/scripts/build-catalog.mjs`.
 
-The screenshots show an original exercise used for player testing. Commercial song recordings and tabs are not bundled; users supply material they are entitled to use. The current visual neck is a perspective SVG rendering. More realistic electric and acoustic skins are planned.
+## Development
+
+| Command | Purpose |
+| --- | --- |
+| `cd app && npm run build` | Type-check and build the app |
+| `cd app && node scripts/check.mjs` | Score, timeline and playback checks |
+| `cd app && node scripts/check-image.mjs` | Tab-image parser checks |
+| `cd engine && npm test` | Timing, parser, alignment and batch tests |
+
+- [`engine/`](engine/README.md) — timing, alignment, quality auditing and resumable batch processing.
+- [`reel-export/`](reel-export/README.md) — local 9:16 video export using Remotion. Review its license terms before commercial use.
+
+## Timing and data
+
+Structured scores provide written rhythmic timing. The aligner can use a matching authorized local recording to estimate performance timing; it has been tested with synthetic audio and score-generated WAVs. Plain tabs without durations have estimated practice timing. Fingerings are suggestions where the score does not specify them.
+
+The repository contains original practice material and generic code. Private catalogues, user scores and audio recordings remain local. The bundled chord data attribution is in [CHORDS-DB-LICENSE.txt](app/public/CHORDS-DB-LICENSE.txt).
