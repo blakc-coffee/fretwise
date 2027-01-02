@@ -1,0 +1,22 @@
+/* Vertical 1080x1920 layout on top of the app's styles.css. Sizes are for video, and nothing here animates on CSS time. */
+.reel { background: radial-gradient(120% 70% at 50% 45%, #2c221c 0%, #14110f 70%); color: var(--ink); font-family: system-ui, "Segoe UI", sans-serif; padding: 90px 30px 110px; display: flex; flex-direction: column; justify-content: space-between; }
+.reel header { text-align: center; }
+.reel h1 { font-family: Georgia, "Times New Roman", serif; font-size: 60px; }
+.reel header p { font-size: 40px; font-weight: 600; color: var(--accent); margin-top: 12px; }
+.reel .boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+.reel .chordbox { display: block; min-width: 0; text-align: center; border-width: 3px; border-radius: 22px; padding: 24px; }
+.reel .chordbox:first-child { border-color: var(--copper); }
+.reel .chordbox:last-child { border-style: dashed; }
+.reel .chordbox h2 { font-size: 28px; }
+.reel .chordname { font-size: 84px; }
+.reel .chordbox svg { display: block; margin: 0 auto; width: 100%; max-width: 340px; height: 320px; max-height: none; }
+.reel .nochord { width: auto; height: 320px; font-size: 32px; }
+.reel .fretboard { width: 100%; max-height: none; filter: none; }
+.reel .glow { opacity: var(--glow); }
+.reel .dot.lit, .reel .open.lit { filter: none; }
+.reel .pulse { list-style: none; padding: 0; display: flex; gap: 12px; }
+.reel .pulse li { flex: 1 1 0; text-align: center; font-size: 56px; line-height: 110px; color: var(--muted); background: var(--card); border: 3px solid var(--rule); border-radius: 14px; }
+.reel .pulse li[aria-current] { background: var(--bone); color: var(--dark); border-color: var(--bone); }
+.reel .progress { height: 14px; background: var(--rule); border-radius: 7px; overflow: hidden; }
+.reel .progress div { height: 100%; background: var(--accent); }
+.reel footer p { text-align: center; font-size: 28px; color: var(--muted); margin-top: 24px; }
