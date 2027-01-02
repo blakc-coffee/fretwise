@@ -3,7 +3,7 @@ const SHELL = 'fretwise-shell-__VERSION__';
 const MEDIA = 'fretwise-media-__MEDIA_VERSION__';
 const PRECACHE = [/*__PRECACHE__*/];
 const scope = self.registration.scope;
-const isMedia = (url) => url.startsWith(`${scope}font/`) || url.startsWith(`${scope}soundfont/`);
+const isMedia = (url) => url.startsWith(`${scope}font/`) || url.startsWith(`${scope}soundfont/`) || url.startsWith(`${scope}ocr/`);
 const match = async (name, request) => (await caches.open(name)).match(request, { ignoreVary: true });
 
 self.addEventListener('install', (e) => {

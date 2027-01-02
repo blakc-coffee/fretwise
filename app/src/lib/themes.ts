@@ -9,21 +9,25 @@ export type Theme = (typeof THEMES)[number]['id'];
 
 const KEY = 'fretwise-theme';
 /** A function, because even reading `localStorage` can throw when storage is blocked. */
-type Store = () => Pick<Storage, 'getItem' | 'setItem'>;
+export type Store = () => Pick<Storage, 'getItem' | 'setItem'>;
 
-export function loadTheme(store: Store = () => localStorage): Theme {
+/** A saved choice, or the first option when nothing valid is stored. */
+export function loadChoice<T extends string>(key: string, options: readonly { id: T }[], store: Store = () => localStorage): T {
   try {
-    const saved = store().getItem(KEY);
-    return THEMES.find((t) => t.id === saved)?.id ?? 'amber';
+    const saved = store().getItem(key);
+    return (options.find((o) => o.id === saved) ?? options[0]).id;
   } catch {
-    return 'amber';
+    return options[0].id;
   }
 }
 
-export function saveTheme(theme: Theme, store: Store = () => localStorage) {
+export function saveChoice(key: string, id: string, store: Store = () => localStorage) {
   try {
-    store().setItem(KEY, theme);
+    store().setItem(key, id);
   } catch {
     // Storage is blocked or full: the choice still holds until reload.
   }
 }
+
+export const loadTheme = (store?: Store) => loadChoice<Theme>(KEY, THEMES, store);
+export const saveTheme = (theme: Theme, store?: Store) => saveChoice(KEY, theme, store);

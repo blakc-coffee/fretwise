@@ -22,7 +22,7 @@ export function precache() {
         for (const f of list) h.update(f).update(readFileSync(join(out, f)));
         return h.digest('hex').slice(0, 10);
       };
-      const media = files.filter((f) => /^(font|soundfont)\//.test(f));
+      const media = files.filter((f) => /^(font|soundfont|ocr)\//.test(f));
       const shell = files.filter((f) => !media.includes(f) && f !== 'sw.js');
       const sw = readFileSync(join(out, 'sw.js'), 'utf8');
       writeFileSync(

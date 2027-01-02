@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react';
+import type { DotLabel, Skin } from '../lib/skins.ts';
+import { dotLabel } from '../music/dotLabel.ts';
 import { stepIndexAt } from '../music/lookup.ts';
+import { pitchName } from '../music/pitch.ts';
 import type { Timeline } from '../music/timeline.ts';
 
-const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 /** A #rrggbb theme colour with transparency. */
 const fade = (hex: string, alpha: number) => `${hex}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
 
@@ -14,17 +16,20 @@ interface Props {
   leftHanded: boolean;
   /** The colours come from the CSS theme; a new value makes the canvas read them again. */
   theme: string;
+  /** Like `theme`: a new skin has other string colours. */
+  skin: Skin;
+  labels: DotLabel;
 }
 
 /** Notes flow along one lane per string (same order as the neck) into a glowing "play now" line. */
-export default function Highway({ timeline, clock, playing, leftHanded, theme }: Props) {
+export default function Highway({ timeline, clock, playing, leftHanded, theme, skin, labels }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = ref.current!;
     const g = canvas.getContext('2d')!;
     const css = getComputedStyle(document.documentElement);
-    const [ACCENT, BONE, COPPER, DARK, INK] = ['--accent', '--bone', '--copper', '--dark', '--ink'].map((name) => css.getPropertyValue(name).trim());
+    const [ACCENT, BONE, COPPER, DARK, INK, PLAIN, WOUND] = ['--accent', '--bone', '--copper', '--dark', '--ink', '--plain', '--wound'].map((name) => css.getPropertyValue(name).trim());
     const still = matchMedia('(prefers-reduced-motion: reduce)');
     let width = 0;
     let height = 0;
@@ -43,6 +48,7 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
 
     const { steps, segments, bars, tuning } = timeline;
     const strings = tuning.length;
+    const texts = steps.map((s) => s.notes.map((n) => dotLabel(labels, n, tuning, timeline.capo, s.chord)));
 
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
@@ -90,7 +96,7 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
         if (bar.end < from || bar.tick > to) continue;
         for (let t = bar.tick; t < bar.end; t += 960) line(X(x(t)), top, X(x(t)), height - 6, fade(INK, t === bar.tick ? 0.3 : 0.09), t === bar.tick ? 2 : 1);
       }
-      for (let row = 0; row < strings; row++) line(0, y(row), width, y(row), fade(BONE, 0.25), 0.8 + row * 0.35);
+      for (let row = 0; row < strings; row++) line(0, y(row), width, y(row), fade(strings < 6 || row > 2 || (row === 2 && skin === 'acoustic') ? WOUND : PLAIN, 0.4), 0.8 + row * 0.35);
       for (const s of segments) {
         if (!s.name || s.end < from || s.tick > to) continue;
         const cx = X(Math.max(x(s.tick), Math.min(hit, x(s.end) - 40)));
@@ -105,6 +111,7 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
       line(X(hit), top - 4, X(hit), height - 4, fade(ACCENT, 0.55 + 0.4 * pulse), 3);
       g.restore();
 
+      const slides: { from: number; to: number; sx: number; tx: number; cy: number; at: number; on: boolean; track: (p: number) => [number, number] }[] = [];
       let first = stepIndexAt(steps, Math.max(0, from));
       // A note that started off-screen may still be sustaining into view.
       first = Math.max(0, first - 2);
@@ -114,7 +121,8 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
         const sx = x(step.tick);
         const sounding = tick >= step.tick && tick < step.end;
         const age = tick - step.tick;
-        for (const n of step.notes) {
+        for (const [k, n] of step.notes.entries()) {
+          const text = texts[i][k];
           const cy = y(n.row);
           const tail = x(step.end) - radius;
           if (tail > sx + radius) line(X(sx), cy, X(tail), cy, sounding ? fade(ACCENT, 0.75) : fade(COPPER, 0.35), radius * 0.5);
@@ -130,7 +138,38 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
               g.quadraticCurveTo(X((sx + tx) / 2), cy - radius - 16, X(tx), cy - radius);
               g.stroke();
               label(n.legato.kind, X((sx + tx) / 2), cy - radius - 13, 12, BONE);
-            } else line(X(sx + radius * 0.5), cy + radius * 0.6, X(tx - radius * 0.5), cy - radius * 0.6, ACCENT, 4);
+            } else {
+              // A band that climbs to a higher fret and falls to a lower one, with an arrowhead on the landing note.
+              const tilt = (n.slideTo! > n.fret ? -1 : 1) * radius * 0.75;
+              const track = (p: number): [number, number] => [sx + (tx - sx) * p, cy - tilt * Math.cos(Math.PI * p)];
+              const trace = (colour: string, w: number) => {
+                g.strokeStyle = colour;
+                g.lineWidth = w;
+                g.lineCap = 'round';
+                g.beginPath();
+                for (let k = 0; k <= 16; k++) {
+                  const [px, py] = track(k / 16);
+                  g[k ? 'lineTo' : 'moveTo'](X(px), py);
+                }
+                g.stroke();
+                g.lineCap = 'butt';
+              };
+              trace(fade(ACCENT, 0.28), radius * 1.1);
+              trace(ACCENT, 4);
+              const head = tx - radius - 3;
+              g.fillStyle = ACCENT;
+              g.beginPath();
+              g.moveTo(X(head + 4), cy + tilt * 0.8);
+              g.lineTo(X(head - 9), cy + tilt * 0.8 - 7);
+              g.lineTo(X(head - 9), cy + tilt * 0.8 + 7);
+              g.fill();
+              g.lineWidth = 3;
+              g.strokeStyle = ACCENT;
+              g.beginPath();
+              g.arc(X(tx), cy, radius + 4, 0, Math.PI * 2);
+              g.stroke();
+              slides.push({ from: n.fret, to: n.slideTo!, sx, tx, cy, at: Math.min(1, Math.max(0, (tick - step.tick) / (target.tick - step.tick))), on: tick >= step.tick && tick < target.tick, track });
+            }
           }
 
           const passed = tick >= step.end;
@@ -166,35 +205,53 @@ export default function Highway({ timeline, clock, playing, leftHanded, theme }:
             g.strokeStyle = BONE;
             g.lineWidth = 2.5;
             g.stroke();
+            if (labels !== 'finger') label(text, X(sx), cy + 1, radius * (text.length > 1 ? 0.85 : 1), BONE);
           } else {
             g.fillStyle = BONE;
             g.fill();
-            label(n.finger, X(sx), cy + 1, radius * 1.3, DARK, 900);
-            // Fret number in a square tag, so it cannot be mistaken for the finger.
-            const size = Math.max(12, radius * 0.85);
-            const bx = X(sx) + dir * radius * 0.95 - size / 2;
-            g.fillStyle = COPPER;
-            g.fillRect(bx, cy + radius * 0.2, size, size);
-            label(String(n.fret), bx + size / 2, cy + radius * 0.2 + size / 2 + 0.5, size * 0.78, DARK);
+            label(text, X(sx), cy + 1, radius * (text.length > 1 ? 1 : 1.3), DARK, 900);
+            // Fret number in a square tag, so it cannot be mistaken for the finger. Not needed twice.
+            if (labels !== 'fret') {
+              const size = Math.max(12, radius * 0.85);
+              const bx = X(sx) + dir * radius * 0.95 - size / 2;
+              g.fillStyle = COPPER;
+              g.fillRect(bx, cy + radius * 0.2, size, size);
+              label(String(n.fret), bx + size / 2, cy + radius * 0.2 + size / 2 + 0.5, size * 0.78, DARK);
+            }
           }
           if (n.bend) label(`↑ ${n.bend}`, X(sx), cy - radius - 8, 12, ACCENT);
           g.globalAlpha = 1;
         }
       }
 
+      // Over the notes: which frets a slide joins, and the finger on its way.
+      for (const s of slides) {
+        const wide = radius * 2.6;
+        const text = `${s.from} → ${s.to}`;
+        if (s.on) {
+          const [px, py] = s.track(s.at);
+          g.fillStyle = ACCENT;
+          g.beginPath();
+          g.roundRect(X(px) - wide / 2, py - radius * 0.8, wide, radius * 1.6, radius * 0.8);
+          g.fill();
+          label(String(Math.round(s.from + (s.to - s.from) * s.at)), X(px), py + 1, radius * 1.15, DARK, 900);
+        } else if (s.tx - s.sx > radius * 2 + 44) label(text, X((s.sx + s.tx) / 2), s.cy - radius * 0.9, 12, BONE);
+      }
+
       for (let row = 0; row < strings; row++) {
         g.fillStyle = DARK;
         g.fillRect(leftHanded ? width - 18 : 0, y(row) - 8, 18, 16);
-        label(NAMES[tuning[row] % 12], X(9), y(row), 11, fade(INK, 0.75), 700);
+        label(pitchName(tuning[row]), X(9), y(row), 11, fade(INK, 0.75), 700);
       }
       if (canvas.dataset.renderedTheme !== theme) canvas.dataset.renderedTheme = theme;
+      if (canvas.dataset.labels !== labels) canvas.dataset.labels = labels;
     };
     frame = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
     };
-  }, [timeline, clock, playing, leftHanded, theme]);
+  }, [timeline, clock, playing, leftHanded, theme, skin, labels]);
 
   return <canvas ref={ref} data-testid="highway" role="img" aria-label="Upcoming notes, one lane per string, moving toward the play-now line" />;
 }

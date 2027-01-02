@@ -23,7 +23,7 @@ export default function ChordBox({ label, title, segment, leftHanded, soon }: Pr
   return (
     <section className={`chordbox${soon ? ' soon' : ''}`} aria-label={`${label}: ${segment?.name ?? 'none'}`}>
       <h2>{title ?? label}</h2>
-      <p className="chordname" data-testid={label === 'Current chord' ? 'current-chord' : 'next-chord'}>{segment?.name ?? '—'}</p>
+      <p className="chordname" data-testid={{ 'Current chord': 'current-chord', 'Found chord': 'found-chord' }[label] ?? 'next-chord'}>{segment?.name ?? '—'}</p>
       {shape ? (
         <svg viewBox={`0 0 122 ${bottom + 4}`} aria-hidden="true">
           {Array.from({ length: rows + 1 }, (_, f) => f).map((f) => <line key={f} x1={16} x2={106} y1={26 + f * 20} y2={26 + f * 20} className={f === 0 && base === 0 ? 'cnut' : 'cline'} />)}
