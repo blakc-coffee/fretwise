@@ -1,0 +1,7 @@
+{
+  "name": "fretwise-engine",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --experimental-transform-types --test test/*.test.ts", "compile": "node compile.mjs", "bench:align": "node --experimental-transform-types test/bench-align.ts" }
+}

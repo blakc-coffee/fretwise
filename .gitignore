@@ -9,6 +9,7 @@ dist/
 *.log
 /archives/
 /_backup*/
+/_private*/
 /prompts/
 /shots/
 /audio-bench/
